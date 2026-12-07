@@ -1,0 +1,206 @@
+"""Minimal, versioned Meta Graph API client for Instagram.
+
+Two token kinds are supported:
+* ``facebook`` host (graph.facebook.com) — Instagram API with Unified Login
+  (Business Integration System User Access Token); IG accounts via /me/assigned_instagram_accounts.
+* ``instagram`` host (graph.instagram.com) — Instagram User access token (Instagram Login /
+  tokens generated in the App Dashboard); IG account via /me?fields=user_id,username.
+
+Docs: https://developers.facebook.com/docs/instagram-platform/
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import httpx
+
+from app.core.errors import AppError
+
+Host = Literal["facebook", "instagram"]
+HOSTS: dict[Host, str] = {
+    "facebook": "https://graph.facebook.com",
+    "instagram": "https://graph.instagram.com",
+}
+
+
+class MetaError(AppError):
+    code, status_code = "META_API_ERROR", 502
+
+    def __init__(self, message: str, *, meta_code: int | None = None, subcode: int | None = None,
+                 retryable: bool = False, http_status: int | None = None) -> None:
+        super().__init__(message, details={"meta_code": meta_code, "subcode": subcode,
+                                           "http_status": http_status})
+        self.meta_code, self.subcode, self.retryable = meta_code, subcode, retryable
+
+
+class MetaTokenInvalid(MetaError):
+    code, status_code = "META_TOKEN_INVALID", 401
+
+
+class MetaPermissionError(MetaError):
+    code, status_code = "META_PERMISSION_ERROR", 403
+
+
+_RATE_LIMIT_CODES = {4, 17, 32, 613, 80001, 80002}
+
+
+def classify_error(status: int, payload: dict[str, Any]) -> MetaError:
+    err = payload.get("error") or {}
+    code = err.get("code")
+    sub = err.get("error_subcode")
+    # Meta's message is safe to show (never contains our token) but we cap its length.
+    msg = str(err.get("error_user_msg") or err.get("message") or f"HTTP {status}")[:300]
+    if code == 190 or status == 401:
+        return MetaTokenInvalid(f"Instagram token yaroqsiz yoki muddati o'tgan: {msg}",
+                                meta_code=code, subcode=sub, http_status=status)
+    if code in (10, 200) or (isinstance(code, int) and 200 <= code < 300):
+        return MetaPermissionError(f"Ruxsat yetarli emas: {msg}", meta_code=code, subcode=sub,
+                                   http_status=status)
+    retryable = code in _RATE_LIMIT_CODES or status >= 500 or bool(err.get("is_transient"))
+    return MetaError(msg, meta_code=code, subcode=sub, retryable=retryable, http_status=status)
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveredAccount:
+    ig_user_id: str
+    username: str
+    name: str | None
+    profile_picture_url: str | None
+    host: Host
+
+
+class MetaGraph:
+    def __init__(self, *, version: str, token: str, host: Host, timeout: float = 30.0,
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+        if not version:
+            raise MetaError("META_GRAPH_API_VERSION sozlanmagan")
+        self.version, self.host = version, host
+        self._token = token
+        self._timeout = timeout
+        self._transport = transport
+
+    def _url(self, path: str) -> str:
+        return f"{HOSTS[self.host]}/{self.version}/{path.lstrip('/')}"
+
+    async def request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
+                      data: dict[str, Any] | None = None) -> dict[str, Any]:
+        q = dict(params or {})
+        q["access_token"] = self._token
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as c:
+                resp = await c.request(method, self._url(path), params=q, data=data)
+        except httpx.TimeoutException as exc:
+            raise MetaError("Meta API javob bermadi (timeout)", retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise MetaError("Meta API bilan bog'lanib bo'lmadi", retryable=True) from exc
+        try:
+            payload: dict[str, Any] = resp.json()
+        except ValueError:
+            payload = {}
+        if resp.status_code >= 400 or "error" in payload:
+            raise classify_error(resp.status_code, payload)
+        return payload
+
+    async def get(self, path: str, **params: Any) -> dict[str, Any]:
+        return await self.request("GET", path, params=params)
+
+    async def post(self, path: str, **data: Any) -> dict[str, Any]:
+        return await self.request("POST", path, data={k: v for k, v in data.items() if v is not None})
+
+    # ---------- accounts ----------
+    async def discover_accounts(self) -> list[DiscoveredAccount]:
+        if self.host == "instagram":
+            me = await self.get("me", fields="user_id,username,name,profile_picture_url")
+            ig_id = str(me.get("user_id") or me.get("id") or "")
+            if not ig_id:
+                raise MetaError("Instagram akkaunt ID topilmadi")
+            return [DiscoveredAccount(ig_id, str(me.get("username", "")), me.get("name"),
+                                      me.get("profile_picture_url"), "instagram")]
+        data = await self.get("me/assigned_instagram_accounts")
+        accounts: list[DiscoveredAccount] = []
+        for item in data.get("data", []):
+            ig_id = str(item.get("id", ""))
+            if not ig_id:
+                continue
+            info = await self.get(ig_id, fields="id,username,name,profile_picture_url")
+            accounts.append(DiscoveredAccount(ig_id, str(info.get("username", "")), info.get("name"),
+                                              info.get("profile_picture_url"), "facebook"))
+        return accounts
+
+    async def account_info(self, ig_user_id: str) -> dict[str, Any]:
+        return await self.get(ig_user_id,
+                              fields="username,name,profile_picture_url,followers_count,media_count")
+
+    # ---------- publishing ----------
+    async def publishing_quota(self, ig_user_id: str) -> tuple[int | None, int | None]:
+        data = await self.get(f"{ig_user_id}/content_publishing_limit", fields="quota_usage,config")
+        rows = data.get("data") or [{}]
+        usage = rows[0].get("quota_usage")
+        total = (rows[0].get("config") or {}).get("quota_total")
+        return usage, total
+
+    async def create_image_container(self, ig_user_id: str, *, image_url: str, caption: str,
+                                     alt_text: str | None = None,
+                                     ai_generated: bool = False) -> str:
+        data = await self.post(
+            f"{ig_user_id}/media",
+            image_url=image_url,
+            caption=caption,
+            alt_text=alt_text or None,
+            is_ai_generated="true" if ai_generated else None,
+        )
+        cid = str(data.get("id", ""))
+        if not cid:
+            raise MetaError("Media container yaratilmadi")
+        return cid
+
+    async def wait_container_ready(self, container_id: str, *, attempts: int = 20,
+                                   delay: float = 3.0) -> None:
+        for _ in range(attempts):
+            data = await self.get(container_id, fields="status_code,status")
+            status = data.get("status_code")
+            if status == "FINISHED":
+                return
+            if status in ("ERROR", "EXPIRED"):
+                raise MetaError(f"Instagram mediani qabul qilmadi: {data.get('status') or status}")
+            await asyncio.sleep(delay)
+        raise MetaError("Media tayyor bo'lishini kutish vaqti tugadi", retryable=True)
+
+    async def publish_container(self, ig_user_id: str, container_id: str) -> str:
+        data = await self.post(f"{ig_user_id}/media_publish", creation_id=container_id)
+        mid = str(data.get("id", ""))
+        if not mid:
+            raise MetaError("Nashr javobida media ID yo'q")
+        return mid
+
+    async def permalink(self, media_id: str) -> str | None:
+        try:
+            return (await self.get(media_id, fields="permalink")).get("permalink")
+        except MetaError:
+            return None
+
+
+async def exchange_unified_login_code(*, version: str, app_id: str, app_secret: str,
+                                      redirect_uri: str, code: str,
+                                      transport: httpx.AsyncBaseTransport | None = None
+                                      ) -> dict[str, Any]:
+    """Exchange the Unified Login ``code`` for a Business Integration System User token."""
+    try:
+        async with httpx.AsyncClient(timeout=20.0, transport=transport) as c:
+            resp = await c.get(
+                f"{HOSTS['facebook']}/{version}/oauth/access_token",
+                params={"client_id": app_id, "client_secret": app_secret,
+                        "redirect_uri": redirect_uri, "code": code},
+            )
+    except httpx.HTTPError as exc:
+        raise MetaError("Meta token endpoint bilan bog'lanib bo'lmadi", retryable=True) from exc
+    try:
+        payload: dict[str, Any] = resp.json()
+    except ValueError:
+        payload = {}
+    if resp.status_code >= 400 or "error" in payload or "access_token" not in payload:
+        raise classify_error(resp.status_code, payload or {"error": {"message": "no access_token"}})
+    return payload

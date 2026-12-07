@@ -1,0 +1,104 @@
+"""Meta Graph client against a fake HTTP server (httpx.MockTransport). No real Meta calls."""
+
+from __future__ import annotations
+
+import pytest
+
+httpx = pytest.importorskip("httpx")
+
+from app.integrations.meta.graph import (  # noqa: E402
+    MetaError,
+    MetaGraph,
+    MetaPermissionError,
+    MetaTokenInvalid,
+    classify_error,
+    exchange_unified_login_code,
+)
+
+
+def transport(routes: dict[tuple[str, str], object], calls: list[httpx.Request]):  # type: ignore[no-untyped-def]
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        key = (request.method, request.url.host + request.url.path)
+        body = routes.get(key)
+        if body is None:
+            return httpx.Response(404, json={"error": {"message": f"no route {key}", "code": 100}})
+        if isinstance(body, list):
+            body = body.pop(0)
+        status, payload = body if isinstance(body, tuple) else (200, body)
+        return httpx.Response(status, json=payload)
+
+    return httpx.MockTransport(handler)
+
+
+async def test_discover_unified_login_accounts() -> None:
+    calls: list[httpx.Request] = []
+    t = transport({
+        ("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"): {"data": [{"id": "178"}]},
+        ("GET", "graph.facebook.com/v26.0/178"): {"id": "178", "username": "xasan", "name": "X"},
+    }, calls)
+    g = MetaGraph(version="v26.0", token="T" * 30, host="facebook", transport=t)
+    accs = await g.discover_accounts()
+    assert [(a.ig_user_id, a.username, a.host) for a in accs] == [("178", "xasan", "facebook")]
+    assert calls[0].url.params["access_token"] == "T" * 30
+
+
+async def test_discover_instagram_login_token() -> None:
+    t = transport({("GET", "graph.instagram.com/v26.0/me"): {"user_id": "999", "username": "ig"}}, [])
+    g = MetaGraph(version="v26.0", token="T" * 30, host="instagram", transport=t)
+    accs = await g.discover_accounts()
+    assert accs[0].ig_user_id == "999" and accs[0].host == "instagram"
+
+
+async def test_publish_flow_waits_for_container() -> None:
+    calls: list[httpx.Request] = []
+    t = transport({
+        ("GET", "graph.facebook.com/v26.0/178/content_publishing_limit"):
+            {"data": [{"quota_usage": 3, "config": {"quota_total": 100}}]},
+        ("POST", "graph.facebook.com/v26.0/178/media"): {"id": "C1"},
+        ("GET", "graph.facebook.com/v26.0/C1"): [{"status_code": "IN_PROGRESS"}, {"status_code": "FINISHED"}],
+        ("POST", "graph.facebook.com/v26.0/178/media_publish"): {"id": "M1"},
+    }, calls)
+    g = MetaGraph(version="v26.0", token="T" * 30, host="facebook", transport=t)
+    assert await g.publishing_quota("178") == (3, 100)
+    cid = await g.create_image_container("178", image_url="https://cdn/x.jpg", caption="hi #a",
+                                         alt_text="alt", ai_generated=False)
+    await g.wait_container_ready(cid, attempts=3, delay=0)
+    assert await g.publish_container("178", cid) == "M1"
+    form = dict(httpx.QueryParams(calls[1].content.decode()))
+    assert form["image_url"] == "https://cdn/x.jpg" and form["caption"] == "hi #a"
+    assert "is_ai_generated" not in form  # only sent when media is AI-generated
+
+
+async def test_container_error_raises() -> None:
+    t = transport({("GET", "graph.facebook.com/v26.0/C1"): {"status_code": "ERROR", "status": "bad"}}, [])
+    g = MetaGraph(version="v26.0", token="T" * 30, host="facebook", transport=t)
+    with pytest.raises(MetaError):
+        await g.wait_container_ready("C1", attempts=2, delay=0)
+
+
+def test_error_classification() -> None:
+    assert isinstance(classify_error(400, {"error": {"code": 190, "message": "expired"}}), MetaTokenInvalid)
+    assert isinstance(classify_error(403, {"error": {"code": 10, "message": "perm"}}), MetaPermissionError)
+    rl = classify_error(400, {"error": {"code": 4, "message": "rate"}})
+    assert rl.retryable
+    assert not classify_error(400, {"error": {"code": 100, "message": "bad param"}}).retryable
+    assert classify_error(500, {}).retryable
+
+
+async def test_exchange_code() -> None:
+    calls: list[httpx.Request] = []
+    t = transport({("GET", "graph.facebook.com/v26.0/oauth/access_token"):
+                   {"access_token": "TOKEN", "token_type": "bearer"}}, calls)
+    out = await exchange_unified_login_code(version="v26.0", app_id="1", app_secret="s",
+                                            redirect_uri="https://x/cb", code="c", transport=t)
+    assert out["access_token"] == "TOKEN"
+    assert calls[0].url.params["redirect_uri"] == "https://x/cb"
+
+
+async def test_exchange_code_error() -> None:
+    t = transport({("GET", "graph.facebook.com/v26.0/oauth/access_token"):
+                   (400, {"error": {"code": 100, "message": "Invalid verification code"}})}, [])
+    with pytest.raises(MetaError):
+        await exchange_unified_login_code(version="v26.0", app_id="1", app_secret="s",
+                                          redirect_uri="https://x/cb", code="c", transport=t)

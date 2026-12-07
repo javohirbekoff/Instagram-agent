@@ -1,0 +1,157 @@
+"""Instagram accounts: connect (Unified Login OAuth or pasted token), list, disconnect, publish."""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from typing import Annotated, Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.api.deps import (
+    Csrf,
+    CurrentUser,
+    DbDep,
+    EffectiveSettingsDep,
+    RedisDep,
+    SuperAdmin,
+    rate_limit,
+    require_roles,
+)
+from app.api.v1.settings import meta_configured
+from app.core.errors import AppError, ValidationFailed
+from app.core.oauth_utils import random_token
+from app.integrations.meta.graph import exchange_unified_login_code
+from app.models import InstagramAccount, User
+from app.services import instagram_service as svc
+from app.services.media_validation import MAX_UPLOAD_BYTES
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/instagram", tags=["instagram"])
+Admin = Annotated[User, Depends(require_roles("super_admin", "admin"))]
+Editor = Annotated[User, Depends(require_roles("super_admin", "admin", "editor"))]
+_STATE = "oauth:meta:"
+
+
+class AccountOut(BaseModel):
+    id: uuid.UUID
+    ig_user_id: str
+    username: str
+    name: str | None
+    profile_picture_url: str | None
+    status: str
+    login_type: str
+
+
+class TokenIn(BaseModel):
+    access_token: str = Field(min_length=20, max_length=4000)
+
+
+@router.get("/accounts", response_model=list[AccountOut])
+async def list_accounts(_: CurrentUser, db: DbDep) -> list[AccountOut]:
+    rows = (await db.execute(select(InstagramAccount).where(
+        InstagramAccount.status != "disconnected").order_by(InstagramAccount.created_at))).scalars()
+    return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
+                       profile_picture_url=a.profile_picture_url, status=a.status,
+                       login_type=a.login_type) for a in rows]
+
+
+@router.get("/accounts/{account_id}/info")
+async def account_info(account_id: uuid.UUID, _: CurrentUser, db: DbDep,
+                       settings: EffectiveSettingsDep) -> dict[str, Any]:
+    account, graph = await svc.graph_for_account(db, settings, account_id)
+    return await graph.account_info(account.ig_user_id)  # real numbers from Instagram only
+
+
+@router.post("/accounts/token", response_model=list[AccountOut], dependencies=[Csrf])
+async def connect_token(body: TokenIn, _: Admin, db: DbDep,
+                        settings: EffectiveSettingsDep) -> list[AccountOut]:
+    if not settings.meta_graph_api_version:
+        raise ValidationFailed("Avval Kalitlar sahifasida Graph API versiyasini kiriting")
+    accounts = await svc.connect_with_token(db, settings, body.access_token)
+    return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
+                       profile_picture_url=a.profile_picture_url, status=a.status,
+                       login_type=a.login_type) for a in accounts]
+
+
+@router.delete("/accounts/{account_id}", status_code=204, dependencies=[Csrf])
+async def disconnect(account_id: uuid.UUID, _: SuperAdmin, db: DbDep) -> None:
+    await svc.disconnect(db, account_id)
+
+
+@router.get("/oauth/start", status_code=302)
+async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsDep) -> RedirectResponse:
+    if not meta_configured(settings) or not settings.meta_login_url:
+        return RedirectResponse("/?tab=keys&error=meta_not_configured", status_code=302)
+    state = random_token(32)
+    await redis.set(_STATE + state, json.dumps({"user_id": str(user.id)}), ex=600)
+    parts = urlsplit(settings.meta_login_url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
+    query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]
+    return RedirectResponse(urlunsplit(parts._replace(query=urlencode(query))), status_code=302)
+
+
+@router.get("/oauth/callback", status_code=302)
+async def oauth_callback(
+    db: DbDep, redis: RedisDep, settings: EffectiveSettingsDep,
+    code: Annotated[str | None, Query(max_length=4096)] = None,
+    state: Annotated[str | None, Query(max_length=256)] = None,
+    error: Annotated[str | None, Query(max_length=256)] = None,
+) -> RedirectResponse:
+    if error or not code or not state:
+        return RedirectResponse("/?tab=accounts&error=instagram_denied", status_code=302)
+    if await redis.getdel(_STATE + state) is None:
+        return RedirectResponse("/?tab=accounts&error=state_expired", status_code=302)
+    try:
+        token = await exchange_unified_login_code(
+            version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
+            app_secret=settings.meta_app_secret.get_secret_value(),
+            redirect_uri=settings.meta_redirect_uri, code=code)
+        accounts = await svc.connect_with_token(db, settings, token["access_token"],
+                                                expires_in=token.get("expires_in"))
+    except AppError as exc:
+        log.warning("Instagram OAuth failed: %s", exc.code)
+        return RedirectResponse(f"/?tab=accounts&error={exc.code.lower()}", status_code=302)
+    return RedirectResponse(f"/?tab=accounts&connected={len(accounts)}", status_code=302)
+
+
+class PublishOut(BaseModel):
+    ig_media_id: str
+    permalink: str | None
+    image_url: str
+    cropped: bool
+
+
+@router.post("/accounts/{account_id}/publish", response_model=PublishOut,
+             dependencies=[Csrf, Depends(rate_limit("publish", 10, 60))])
+async def publish(
+    account_id: uuid.UUID, request: Request, user: Editor, db: DbDep, redis: RedisDep,
+    settings: EffectiveSettingsDep,
+    image: Annotated[UploadFile, File()],
+    caption: Annotated[str, Form(max_length=2200)],
+    alt_text: Annotated[str | None, Form(max_length=1000)] = None,
+    ai_generated_media: Annotated[bool, Form()] = False,
+    topic: Annotated[str | None, Form(max_length=500)] = None,
+) -> PublishOut:
+    raw = await image.read(MAX_UPLOAD_BYTES + 1)
+    from app.core.locks import LockNotAcquired, redis_lock
+
+    try:
+        async with redis_lock(redis, f"publish:{account_id}", 180):
+            r = await svc.publish_image_now(
+                db, settings, account_id=account_id, user=user, raw_image=raw, caption=caption,
+                alt_text=alt_text, ai_generated_media=ai_generated_media, topic=topic)
+    except LockNotAcquired as exc:
+        raise ValidationFailed("Bu akkauntga hozir boshqa post joylanmoqda, biroz kuting") from exc
+    return PublishOut(ig_media_id=r.ig_media_id, permalink=r.permalink, image_url=r.image_url,
+                      cropped=r.cropped)
+
+
+@router.get("/posts")
+async def posts(_: CurrentUser, db: DbDep) -> list[dict[str, Any]]:
+    return await svc.recent_posts(db)

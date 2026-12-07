@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "production", "test"] = "development"
     app_base_url: str = "http://localhost:3000"
-    frontend_origin: str = "http://localhost:3000"
+    frontend_origin: str = ""  # empty = same as APP_BASE_URL (dashboard served by the API)
     timezone: str = "Asia/Tashkent"
     log_level: str = "INFO"
 
@@ -38,10 +38,37 @@ class Settings(BaseSettings):
 
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
-    google_redirect_uri: str = "http://localhost:3000/api/v1/auth/google/callback"
+    google_redirect_uri: str = ""  # empty = APP_BASE_URL + /api/v1/auth/google/callback
     google_admin_email: str = ""
 
     auth_rate_limit_per_minute: int = 10
+
+    # ---- AI text providers (any one is enough; empty key = "not connected") ----
+    llm_provider: Literal["auto", "anthropic", "openai", "gemini"] = "auto"
+    anthropic_api_key: SecretStr = SecretStr("")
+    anthropic_model: str = ""
+    openai_api_key: SecretStr = SecretStr("")
+    openai_model: str = ""
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = ""
+    ai_timeout_seconds: float = Field(default=120, ge=5, le=600)
+    ai_max_retries: int = Field(default=3, ge=0, le=6)
+    ai_max_output_tokens: int = Field(default=4000, ge=256, le=32000)
+
+    # ---- Meta (Instagram API with Unified Login) ----
+    meta_app_id: str = ""
+    meta_app_secret: SecretStr = SecretStr("")
+    meta_redirect_uri: str = ""  # empty = APP_BASE_URL + /api/v1/instagram/oauth/callback
+    meta_login_url: str = ""  # "Login URL" copied from the Unified Login configuration
+    meta_graph_api_version: str = ""
+
+    # ---- S3-compatible storage ----
+    s3_endpoint_url: str = ""
+    s3_bucket: str = ""
+    s3_access_key_id: str = ""
+    s3_secret_access_key: SecretStr = SecretStr("")
+    s3_public_base_url: str = ""
+    s3_region: str = "auto"
 
     @field_validator("database_url")
     @classmethod
@@ -54,12 +81,21 @@ class Settings(BaseSettings):
         return v.strip().lower()
 
     @model_validator(mode="after")
+    def _derive_urls(self) -> Settings:
+        base = self.app_base_url.rstrip("/")
+        if not self.frontend_origin:
+            self.frontend_origin = base
+        if not self.google_redirect_uri:
+            self.google_redirect_uri = base + "/api/v1/auth/google/callback"
+        if not self.meta_redirect_uri:
+            self.meta_redirect_uri = base + "/api/v1/instagram/oauth/callback"
+        return self
+
+    @model_validator(mode="after")
     def _production_requirements(self) -> Settings:
         if self.app_env != "production":
             return self
         missing: list[str] = []
-        if len(self.session_secret.get_secret_value()) < 32:
-            missing.append("SESSION_SECRET (>=32 chars)")
         if not self.token_encryption_keys.get_secret_value():
             missing.append("TOKEN_ENCRYPTION_KEYS")
         if not self.google_client_id or not self.google_client_secret.get_secret_value():
@@ -67,7 +103,7 @@ class Settings(BaseSettings):
         if not self.google_admin_email:
             missing.append("GOOGLE_ADMIN_EMAIL")
         if not self.google_redirect_uri.startswith("https://"):
-            missing.append("GOOGLE_REDIRECT_URI must be https in production")
+            missing.append("APP_BASE_URL / GOOGLE_REDIRECT_URI must be https in production")
         if missing:
             raise ValueError("Invalid production configuration: " + ", ".join(missing))
         return self

@@ -6,11 +6,13 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.deps import SuperAdmin
 from app.api.error_handlers import register_error_handlers
@@ -22,6 +24,12 @@ from app.core.redis import get_redis
 from app.db.session import get_async_engine
 
 log = logging.getLogger("app")
+WEB_DIR = Path(__file__).resolve().parent / "web"
+DASHBOARD_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' https: data: blob:; connect-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'self'; form-action 'self' https://accounts.google.com"
+)
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -82,6 +90,13 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
     app.include_router(health.router)  # /health, /ready for Railway
     app.include_router(api_router)
+
+    # ---- Web dashboard (same origin as the API: one Railway service) ----
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    async def dashboard() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html", headers={"Content-Security-Policy": DASHBOARD_CSP})
 
     if settings.is_production:
 

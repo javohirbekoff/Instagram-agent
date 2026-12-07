@@ -1,83 +1,66 @@
-# Railway'ga deploy (Dockersiz, Windows cmd)
+# Railway'ga deploy va ishga tushirish
 
-> Railway endi yangi servislar uchun `railway.toml` (Config as Code) ni qabul qilmaydi — sozlamalar panelda kiritiladi.
-> Hozircha faqat **api** servisi deploy qilinadi (PHASE 2). worker / scheduler / frontend keyingi bosqichlarda qo'shiladi.
+Hammasi **bitta servis**da ishlaydi: API + web dashboard. Railway'ga faqat 8 ta boshlang'ich qiymat kiritiladi. AI, Meta va rasm saqlash kalitlarini keyin **saytning o'zida** (Kalitlar sahifasi) kiritasiz.
 
-## 1. Git o'rnatish (bir marta)
-```cmd
-winget install -e --id Git.Git
-```
-cmd'ni yopib qayta oching, so'ng:
-```cmd
-git config --global user.name "Ismingiz"
-git config --global user.email "email@example.com"
-```
+> Railway yangi servislar uchun `railway.toml` (Config as Code) ni qabul qilmaydi — sozlamalar panelda kiritiladi.
 
-## 2. GitHub repo
-1. https://github.com/new → nom: `xasan-ai-social-manager` → **Private** → *Create repository* (README qo'shmang).
-2. cmd:
+## 1. GitHub'ga yuklash (har o'zgarishdan keyin)
 ```cmd
 cd /d "%USERPROFILE%\OneDrive\Desktop\xasan-ai-social-manager"
-git init -b main
 git add .
-git status
+git commit -m "update"
+git push
 ```
-`git status` ro'yxatida `.env` **yo'qligini** tekshiring. Keyin (`<USERNAME>` ni o'zingiznikiga almashtiring):
+GitHub → **Actions** sahifasida `backend-tests` natijasi yashil ✅ bo'lishi kerak.
+
+## 2. Shifrlash kaliti (bir marta)
+Python 3.12 o'rnatilgan bo'lsin (`winget install -e --id Python.Python.3.12`), so'ng:
 ```cmd
-git commit -m "Phase 1-2: architecture and backend core"
-git remote add origin https://github.com/<USERNAME>/xasan-ai-social-manager.git
-git push -u origin main
+py -3.12 -m pip install cryptography
+py -3.12 -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
 ```
-Brauzerda GitHub login oynasi ochiladi — tasdiqlang.
+Chiqqan qiymat → `TOKEN_ENCRYPTION_KEYS`. **Uni yo'qotmang va o'zgartirmang**: o'zgarsa, saytda saqlangan kalitlar va Instagram tokenlari o'qilmay qoladi (qayta kiritish kerak bo'ladi).
 
-3. GitHub → repo → **Actions** bo'limi: `backend-tests` avtomatik ishga tushadi. Natija (yashil ✅ yoki qizil ❌) — barcha testlarning haqiqiy natijasi.
-
-## 3. Google OAuth kalitlari
-README.md dagi "Google OAuth kalitlarini olish" bo'limi. Redirect URI keyinroq (4.5-qadamdan keyin) qo'shiladi.
+## 3. Google login kalitlari
+README.md → "Google OAuth kalitlarini olish". Redirect URI: `https://<domeningiz>/api/v1/auth/google/callback`.
 
 ## 4. Railway
-1. https://railway.com → **New Project → Deploy from GitHub repo** → `xasan-ai-social-manager`.
-2. Yaratilgan servis → **Settings**:
-   - Service name: `api`
-   - **Root Directory:** `/backend` (Dockerfile avtomatik topiladi)
+1. https://railway.com → **New Project → Deploy from GitHub repo** → `Instagram-agent`.
+2. Servis → **Settings**:
+   - **Root Directory:** `/backend`
    - **Pre-deploy Command:** `alembic upgrade head`
    - **Healthcheck Path:** `/ready`
-   - **Restart Policy:** On Failure
-3. Project canvas → **+ Create → Database → PostgreSQL**, keyin yana **+ Create → Database → Redis**.
-4. `api` → **Variables → Raw Editor** ga joylang (qiymatlarni to'ldiring):
+   - **Networking → Generate Domain** → domenni nusxalang
+3. Canvas → **+ Create → Database → PostgreSQL**, keyin **+ Create → Database → Redis**.
+4. Servis → **Variables → Raw Editor**:
 ```
 APP_ENV=production
+APP_BASE_URL=https://<domeningiz>
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
-SESSION_SECRET=<python bilan generatsiya qilingan>
-TOKEN_ENCRYPTION_KEYS=<Fernet kalit>
+TOKEN_ENCRYPTION_KEYS=<2-qadamdagi qiymat>
 GOOGLE_CLIENT_ID=<...>
 GOOGLE_CLIENT_SECRET=<...>
 GOOGLE_ADMIN_EMAIL=<sizning gmail>
-APP_BASE_URL=https://<api-domen>
-FRONTEND_ORIGIN=https://<api-domen>
-GOOGLE_REDIRECT_URI=https://<api-domen>/api/v1/auth/google/callback
-TIMEZONE=Asia/Tashkent
 ```
-5. `api` → **Settings → Networking → Generate Domain** → domenni nusxalang va 4-qadamdagi `<api-domen>` o'rniga qo'ying.
-6. Google Cloud Console → OAuth client → **Authorized redirect URIs** ga `https://<api-domen>/api/v1/auth/google/callback` qo'shing.
-7. **Deploy** (yoki avtomatik qayta deploy).
+5. Deploy tugagach `https://<domeningiz>/ready` → `"status": "ok"`.
 
-Kalitlarni faqat o'z kompyuteringizda generatsiya qiling (Python yengil, ~30 MB: `winget install -e --id Python.Python.3.12`):
-```cmd
-py -3.12 -m pip install cryptography
-py -3.12 -c "import secrets;print(secrets.token_urlsafe(64))"
-py -3.12 -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
-```
-Birinchisi → `SESSION_SECRET`, ikkinchisi → `TOKEN_ENCRYPTION_KEYS`. Begona saytlarda generatsiya qilmang.
+## 5. Saytda sozlash
+1. `https://<domeningiz>` → **Continue with Google**.
+2. **Kalitlar** sahifasi:
+   - **AI:** Claude, ChatGPT yoki Gemini'dan bittasining API key + model nomi.
+   - **Meta:** App ID, App Secret, Graph API versiyasi (masalan `v26.0`), Unified Login **Login URL**. Sahifada ko'rsatilgan **Redirect URL** ni Meta konfiguratsiyasiga qo'shing.
+   - **Rasm saqlash:** Cloudflare R2 (pastga qarang).
+3. **Instagram akkauntlar** → **Instagram'ni ulash** (yoki token bilan).
+4. **Post yaratish** → mavzu → **AI bilan yaratish** → tahrirlash → rasm → **Instagram'ga joylash**.
 
-## 5. Tekshirish
-- `https://<api-domen>/ready` → `{"status":"ok", ...}` (database, redis, migrations: ok)
-- `https://<api-domen>/api/v1/auth/google/login` → Google login → muvaffaqiyatli bo'lsa `/` ga qaytadi (frontend hali yo'q, shuning uchun `NOT_FOUND` JSON ko'rinishi normal)
-- Keyin `https://<api-domen>/api/v1/auth/me` → sizning ma'lumotlaringiz va `"role": "super_admin"`
-- `https://<api-domen>/api/docs` → Swagger (production'da faqat super admin sessiyasi bilan)
+## Cloudflare R2 (rasm saqlash, bepul tarif)
+Instagram rasmni ommaviy HTTPS manzildan o'zi yuklab oladi, shuning uchun ommaviy bucket kerak.
+1. https://dash.cloudflare.com → **R2 Object Storage** → **Create bucket** (masalan `xasan-media`).
+2. Bucket → **Settings → Public access → R2.dev subdomain → Allow**. Chiqqan `https://pub-....r2.dev` → **Public URL**.
+3. R2 → **Manage R2 API Tokens → Create API token** → *Object Read & Write*, faqat shu bucket. Chiqqan **Access Key ID**, **Secret Access Key** va **endpoint** (`https://<account_id>.r2.cloudflarestorage.com`) ni saytdagi Kalitlar sahifasiga kiriting.
 
-Frontend (PHASE 3) qo'shilganda `APP_BASE_URL`, `FRONTEND_ORIGIN`, `GOOGLE_REDIRECT_URI` frontend domeniga o'zgartiriladi.
-
-## Ixtiyoriy
-`api` → Settings → **Wait for CI** yoqilsa, Railway faqat GitHub testlari o'tgandan keyin deploy qiladi.
+## Muammo bo'lsa
+- `/ready` → `migrations: pending` → Pre-deploy Command to'g'ri yozilganini tekshiring.
+- Login'dan keyin `access_denied` → `GOOGLE_ADMIN_EMAIL` aynan siz kirgan Gmail'mi?
+- Railway → servis → **Deployments → View logs** dagi xatoni menga yuboring (kalitlarni yashirib).

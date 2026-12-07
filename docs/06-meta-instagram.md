@@ -1,5 +1,14 @@
 # 06 — Meta / Instagram integratsiyasi (rasmiy hujjatlar bilan solishtirilgan)
 
+> **MUHIM YANGILANISH (2026-12-07):** Meta migratsiya qo'llanmasiga ko'ra *yangi yaratilgan ilovalar "Instagram API with Instagram Login" ni sozlay olmaydi*; yangi imkoniyatlar faqat **Unified Login** da chiqadi. Shuning uchun loyiha uchun asosiy ulanish **Instagram API with Unified Login** bo'ladi:
+> - App business portfolio'ga ulangan bo'lishi kerak; Dashboard: Use cases → Manage messaging & content on Instagram → Customize → **API setup with Unified login** → configuration → Redirect URL → **Login URL**.
+> - Token: Business Integration System User Access Token (code → Meta App ID/Secret bilan almashtiriladi); muddati konfiguratsiyaga bog'liq.
+> - Host: `graph.facebook.com`; Facebook Page talab qilinmaydi.
+> - Permissionlar `instagram_*` oilasi: `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_insights` (+ default konfiguratsiyadagi `instagram_manage_messages`, `ads_*`).
+> - O'z akkauntini sinash: App roles → Instagram Tester, Development mode, Standard Access (App Review shart emas).
+> - Env: `META_APP_ID`, `META_APP_SECRET`, `META_REDIRECT_URI`, `META_LOGIN_CONFIG_ID` (PHASE 6 da `.env.example` yangilanadi).
+> Quyidagi 1-bo'limdagi jadval tarixiy ma'lumot sifatida qoldirildi.
+
 Tekshirilgan sana: 2026-12-07. Manba: https://developers.facebook.com/docs/instagram-platform/
 Meta API versiyasi `META_GRAPH_API_VERSION` env orqali boshqariladi; kodda qattiq yozilmaydi.
 

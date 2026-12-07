@@ -35,6 +35,16 @@ RedisDep = Annotated[Redis, Depends(redis_dep)]
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
+async def effective_settings_dep(db: DbDep, settings: SettingsDep) -> Settings:
+    """Environment settings overlaid with keys the admin saved on the website."""
+    from app.services.runtime_settings import effective_settings
+
+    return await effective_settings(db, settings)
+
+
+EffectiveSettingsDep = Annotated[Settings, Depends(effective_settings_dep)]
+
+
 def session_store_dep(redis: RedisDep, settings: SettingsDep) -> SessionStore:
     return SessionStore(
         redis,

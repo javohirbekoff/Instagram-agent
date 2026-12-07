@@ -18,8 +18,16 @@ def test_admin_email_lowercased() -> None:
 
 
 def test_production_requires_secrets() -> None:
-    with pytest.raises(ValueError, match="SESSION_SECRET"):
-        Settings(app_env="production", session_secret="short", token_encryption_keys="")
+    with pytest.raises(ValueError, match="TOKEN_ENCRYPTION_KEYS"):
+        Settings(app_env="production", token_encryption_keys="")
+
+
+def test_urls_derived_from_base() -> None:
+    s = Settings(app_base_url="https://x.up.railway.app/", frontend_origin="", google_redirect_uri="",
+                 meta_redirect_uri="")
+    assert s.frontend_origin == "https://x.up.railway.app"
+    assert s.google_redirect_uri == "https://x.up.railway.app/api/v1/auth/google/callback"
+    assert s.meta_redirect_uri == "https://x.up.railway.app/api/v1/instagram/oauth/callback"
 
 
 def test_production_ok() -> None:

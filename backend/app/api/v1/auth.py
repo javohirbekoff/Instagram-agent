@@ -32,7 +32,7 @@ AuthRateLimit = Depends(rate_limit("auth", 10, 60))
 
 
 def _login_error_redirect(settings_base: str, code: str) -> RedirectResponse:
-    return RedirectResponse(f"{settings_base.rstrip('/')}/login?error={quote(code)}", status_code=302)
+    return RedirectResponse(f"{settings_base.rstrip('/')}/?error={quote(code)}", status_code=302)
 
 
 @router.get("/google/login", dependencies=[AuthRateLimit], status_code=302)

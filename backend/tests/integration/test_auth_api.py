@@ -40,7 +40,7 @@ async def test_unknown_account_denied(app_client) -> None:  # type: ignore[no-un
     client, google = app_client
     resp = await login(client, google, "stranger@example.com", "sub-x")
     assert resp.status_code == 302
-    assert resp.headers["location"].endswith("/login?error=access_denied")
+    assert resp.headers["location"].endswith("/?error=access_denied")
     assert (await client.get("/api/v1/auth/me")).status_code == 401
 
 

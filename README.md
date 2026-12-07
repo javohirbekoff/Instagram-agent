@@ -2,7 +2,7 @@
 
 Instagram Business akkauntini rasmiy Meta API orqali boshqaradigan, Claude asosidagi AI marketing platformasi.
 
-**Joriy holat:** PHASE 2 (backend asosi) yozildi, qisman test qilindi — qarang: [`docs/PROGRESS.md`](docs/PROGRESS.md).
+**Joriy holat:** MVP — Google login, saytdan kalit kiritish, AI bilan post yaratish (Claude/ChatGPT/Gemini), Instagram ulash va rasmli post joylash. Ishga tushirish: [`docs/DEPLOY-RAILWAY.md`](docs/DEPLOY-RAILWAY.md). Holat: [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ## Hujjatlar
 1. [Arxitektura](docs/01-architecture.md)

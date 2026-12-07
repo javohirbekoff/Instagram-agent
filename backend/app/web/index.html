@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XASAN AI SOCIAL MANAGER</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--text:#14161f;--muted:#646b7d;--line:#e3e6ee;--brand:#6d28d9;--brand2:#db2777;--ok:#059669;--bad:#dc2626;--warn:#d97706}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1017;--card:#171a24;--text:#eef0f6;--muted:#9aa1b4;--line:#2a2f3d}}
+:root[data-theme=light]{--bg:#f6f7fb;--card:#fff;--text:#14161f;--muted:#646b7d;--line:#e3e6ee}
+:root[data-theme=dark]{--bg:#0e1017;--card:#171a24;--text:#eef0f6;--muted:#9aa1b4;--line:#2a2f3d}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:2}
+.logo{font-weight:800;background:linear-gradient(90deg,var(--brand),var(--brand2));-webkit-background-clip:text;background-clip:text;color:transparent}
+nav{display:flex;gap:4px;flex-wrap:wrap;margin-left:16px}nav button{background:none;border:0;color:var(--muted);padding:8px 12px;border-radius:8px;cursor:pointer;font:inherit}
+nav button.active{background:var(--bg);color:var(--text);font-weight:600}.spacer{flex:1}
+main{max-width:1100px;margin:24px auto;padding:0 16px}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
+h2{margin:0 0 12px;font-size:18px}h3{margin:16px 0 8px;font-size:15px}.muted{color:var(--muted)}.small{font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.ok{background:#05966922;color:var(--ok)}.bad{background:#dc262622;color:var(--bad)}.warn{background:#d9770622;color:var(--warn)}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);font:inherit}
+textarea{min-height:90px;resize:vertical}.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1;min-width:200px}
+.btn{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:9px;padding:10px 16px;font:inherit;font-weight:600;cursor:pointer;background:var(--brand);color:#fff;text-decoration:none}
+.btn.secondary{background:var(--bg);color:var(--text);border:1px solid var(--line)}.btn.danger{background:var(--bad)}.btn:disabled{opacity:.55;cursor:wait}
+.msg{padding:10px 14px;border-radius:10px;margin:10px 0;font-size:14px;white-space:pre-wrap}.msg.error{background:#dc262618;color:var(--bad)}.msg.success{background:#05966918;color:var(--ok)}.msg.info{background:#6d28d918}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+.hook{border:1px solid var(--line);border-radius:10px;padding:10px;margin:6px 0}.hook.sel{border-color:var(--brand)}
+.score{font-weight:800;font-size:18px}.center{text-align:center;padding:60px 16px}.hidden{display:none!important}
+img.preview{max-width:260px;border-radius:10px;border:1px solid var(--line);margin-top:8px}.avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:8px}
+code{background:var(--bg);padding:2px 6px;border-radius:6px;font-size:13px;word-break:break-all}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">XASAN AI SOCIAL MANAGER</span>
+  <nav id="nav" class="hidden">
+    <button data-tab="home">Bosh sahifa</button>
+    <button data-tab="create">Post yaratish</button>
+    <button data-tab="accounts">Instagram akkauntlar</button>
+    <button data-tab="keys" data-admin>Kalitlar</button>
+  </nav>
+  <span class="spacer"></span>
+  <button id="themeBtn" class="btn secondary" title="Mavzu">◐</button>
+  <span id="who" class="small muted"></span>
+  <button id="logoutBtn" class="btn secondary hidden">Chiqish</button>
+</header>
+
+<main>
+  <div id="globalMsg"></div>
+
+  <section id="login" class="card center hidden">
+    <h2>Xush kelibsiz</h2>
+    <p class="muted">Davom etish uchun Google hisobingiz bilan kiring.</p>
+    <a class="btn" href="/api/v1/auth/google/login">Continue with Google</a>
+  </section>
+
+  <section id="tab-home" class="hidden">
+    <div class="card"><h2>Integratsiyalar holati</h2><div id="integrations" class="grid"></div></div>
+    <div class="card"><h2>So'nggi postlar</h2><div id="posts"></div></div>
+  </section>
+
+  <section id="tab-create" class="hidden">
+    <div class="card">
+      <h2>1. AI bilan post tayyorlash</h2>
+      <p class="muted small">AI 29 ta hookni baholaydi, eng yaxshisini tanlab caption, hashtag va CTA yozadi. Hech narsa avtomatik joylanmaydi.</p>
+      <div class="row">
+        <div><label>Mavzu *</label><input id="topic" maxlength="500" placeholder="Masalan: Python'ni 30 kunda o'rganish"></div>
+        <div><label>Til</label><select id="lang"><option value="uz">O'zbek</option><option value="ru">Rus</option><option value="en">Ingliz</option></select></div>
+      </div>
+      <div class="row">
+        <div><label>Auditoriya</label><input id="audience" maxlength="500" placeholder="Masalan: boshlovchi dasturchilar, 18-25 yosh"></div>
+        <div><label>Maqsad</label><input id="goal" maxlength="300" placeholder="Masalan: obunachilar o'sishi"></div>
+      </div>
+      <label>Faktlar (har qatorda bittasi). AI faqat shu yerdagi raqam va dalillardan foydalanadi.</label>
+      <textarea id="facts" placeholder="Masalan: Kursimizni 120 kishi tamomlagan"></textarea>
+      <div class="row">
+        <div><label>CTA bo'yicha istak</label><input id="ctaHint" maxlength="200" placeholder="Masalan: Profilga obuna bo'ling"></div>
+        <div><label>Taqiqlangan mavzular (vergul bilan)</label><input id="banned" placeholder="siyosat, din"></div>
+      </div>
+      <p><button id="genBtn" class="btn">✨ AI bilan yaratish</button></p>
+      <div id="genMsg"></div>
+      <div id="hooks"></div>
+    </div>
+
+    <div class="card">
+      <h2>2. Tekshirish va Instagram'ga joylash</h2>
+      <label>Instagram akkaunt *</label><select id="pubAccount"></select>
+      <label>Caption (hashtaglar bilan birga) *</label><textarea id="caption" maxlength="2200" style="min-height:200px"></textarea>
+      <div class="small muted"><span id="capCount">0</span>/2200 belgi · <span id="tagCount">0</span>/30 hashtag</div>
+      <label>Rasm * (JPEG/PNG/WEBP, 8 MB gacha; 4:5 – 1.91:1 nisbatiga avtomatik moslanadi)</label>
+      <input id="image" type="file" accept="image/jpeg,image/png,image/webp">
+      <img id="imgPreview" class="preview hidden" alt="">
+      <label>Alt text (ixtiyoriy)</label><input id="altText" maxlength="1000">
+      <label class="row" style="align-items:center;gap:8px;flex-wrap:nowrap"><input id="aiMedia" type="checkbox" style="width:auto"> Rasm AI bilan yaratilgan (Instagram'da "AI info" belgisi qo'yiladi)</label>
+      <p><button id="pubBtn" class="btn">📤 Instagram'ga joylash</button></p>
+      <div id="pubMsg"></div>
+    </div>
+  </section>
+
+  <section id="tab-accounts" class="hidden">
+    <div class="card">
+      <h2>Ulangan Instagram akkauntlar</h2>
+      <div id="accounts"></div>
+    </div>
+    <div class="card">
+      <h2>Yangi akkaunt ulash</h2>
+      <p class="muted small">1-usul (tavsiya): Meta Unified Login. Buning uchun Kalitlar sahifasida Meta App ID, App Secret, Graph API versiyasi va Login URL kiritilgan bo'lishi kerak.</p>
+      <a class="btn" href="/api/v1/instagram/oauth/start">Instagram'ni ulash</a>
+      <h3>2-usul: token bilan ulash</h3>
+      <p class="muted small">Meta App Dashboard'da (Instagram Tester → <b>Generate token</b>) olingan tokenni joylang. Token shifrlangan holda saqlanadi va qayta ko'rsatilmaydi.</p>
+      <textarea id="tokenIn" placeholder="Access token"></textarea>
+      <p><button id="tokenBtn" class="btn secondary">Token bilan ulash</button></p>
+      <div id="accMsg"></div>
+    </div>
+  </section>
+
+  <section id="tab-keys" class="hidden">
+    <div class="card">
+      <h2>Kalitlar va sozlamalar</h2>
+      <p class="muted small">Maxfiy kalitlar shifrlanib saqlanadi va hech qachon qayta ko'rsatilmaydi. O'zgartirish uchun yangi qiymat kiriting; bo'sh qoldirilgan maydon o'zgarmaydi.</p>
+      <div class="msg info small">Meta Unified Login konfiguratsiyasiga kiritiladigan <b>Redirect URL</b>:<br><code id="redirectUri"></code></div>
+      <div id="keysForm"></div>
+      <p><button id="saveKeysBtn" class="btn">💾 Saqlash</button></p>
+      <div id="keysMsg"></div>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
