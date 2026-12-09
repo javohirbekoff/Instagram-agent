@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     meta_redirect_uri: str = ""  # empty = APP_BASE_URL + /api/v1/instagram/oauth/callback
     meta_login_url: str = ""  # "Login URL" copied from the Unified Login configuration
     meta_graph_api_version: str = ""
+    # Background scheduler inside the API process (publishes scheduled posts, refreshes tokens).
+    scheduler_enabled: bool = True
+    scheduler_interval_seconds: int = Field(default=30, ge=10, le=600)
 
     # ---- S3-compatible storage ----
     s3_endpoint_url: str = ""

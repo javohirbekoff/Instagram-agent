@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import logging
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -13,10 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.crypto import TokenCipher
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import AppError, Conflict, NotFound, ValidationFailed
 from app.core.timeutil import now_utc
-from app.integrations.meta.graph import Host, MetaError, MetaGraph, MetaTokenInvalid
-from app.integrations.storage import S3Storage
+from app.integrations.meta.graph import (
+    Host,
+    MetaError,
+    MetaGraph,
+    MetaTokenInvalid,
+    refresh_instagram_token,
+)
+from app.integrations.storage import Storage, get_storage
 from app.models import (
     ActivityLog,
     AdminAccount,
@@ -31,8 +39,15 @@ from app.models import (
 )
 from app.services.media_validation import prepare_instagram_image
 
+log = logging.getLogger("app.instagram")
+
 _HOST_TO_PROVIDER: dict[Host, str] = {"facebook": "facebook", "instagram": "instagram"}
 _PROVIDER_TO_HOST: dict[str, Host] = {"facebook": "facebook", "instagram": "instagram"}
+
+
+def _storage(settings: Settings, db: AsyncSession) -> Storage:
+    """Indirection so tests can swap storage without touching S3 or the media table."""
+    return get_storage(settings, db)
 
 
 def _cipher(settings: Settings) -> TokenCipher:
@@ -144,41 +159,48 @@ def publish_idempotency_key(account_id: uuid.UUID, caption: str, image_sha: str)
     return hashlib.sha256(f"{account_id}|{image_sha}|{caption.strip()}".encode()).hexdigest()
 
 
-async def publish_image_now(db: AsyncSession, settings: Settings, *, account_id: uuid.UUID,
-                            user: User, raw_image: bytes, caption: str,
-                            alt_text: str | None, ai_generated_media: bool,
-                            topic: str | None = None) -> PublishResult:
+def _validate_caption(caption: str) -> str:
     caption = caption.strip()
     if not caption or len(caption) > 2200:
         raise ValidationFailed("Caption 1–2200 belgi bo'lishi kerak")
     if caption.count("#") > 30:
         raise ValidationFailed("Instagram 30 tadan ortiq hashtagga ruxsat bermaydi")
+    return caption
 
-    account, graph = await graph_for_account(db, settings, account_id)
+
+@dataclass(slots=True)
+class _Staged:
+    sp: ScheduledPost
+    item: ContentItem
+    image_url: str
+    cropped: bool
+
+
+async def _stage_post(db: AsyncSession, settings: Settings, *, account: InstagramAccount,
+                      user: User, raw_image: bytes, caption: str, alt_text: str | None,
+                      ai_generated_media: bool, topic: str | None, scheduled_at: datetime,
+                      status: str) -> _Staged:
+    """Validate + upload the image + write the full content history; returns the new row."""
     prepared = prepare_instagram_image(raw_image)
     image_sha = hashlib.sha256(prepared.data).hexdigest()
     idem = publish_idempotency_key(account.id, caption, image_sha)
 
     existing = (await db.execute(
         select(ScheduledPost).where(ScheduledPost.idempotency_key == idem))).scalar_one_or_none()
-    if existing is not None and existing.status in ("published", "publishing", "container_created"):
-        raise Conflict("Bu post allaqachon joylangan yoki joylanmoqda (dublikat himoyasi)")
-    if existing is not None:  # previous failed attempt: free the key for a clean retry
-        existing.idempotency_key = f"{idem}:failed:{uuid.uuid4().hex[:8]}"
+    if existing is not None and existing.status not in ("failed", "cancelled"):
+        raise Conflict("Bu post allaqachon joylangan, rejada yoki joylanmoqda (dublikat himoyasi)")
+    if existing is not None:  # previous failed/cancelled attempt: free the key for a clean retry
+        existing.idempotency_key = f"{idem}:{existing.status}:{uuid.uuid4().hex[:8]}"
         await db.flush()
 
-    used, total = await graph.publishing_quota(account.ig_user_id)
-    if used is not None and total is not None and used >= total:
-        raise Conflict(f"Instagram kunlik nashr limiti tugagan ({used}/{total})")
-
-    storage = S3Storage(settings)
+    storage = _storage(settings, db)
     key = f"instagram/{account.id}/{now_utc():%Y/%m}/{image_sha[:32]}.jpg"
     image_url = await storage.put(key, prepared.data, "image/jpeg")
 
     hashtags = [w for w in caption.split() if w.startswith("#")][:30]
     item = ContentItem(instagram_account_id=account.id, format="image_post", subtype="manual",
-                       topic=(topic or caption[:120]), status="publishing",
-                       auto_publish_allowed=False, planned_publish_at=now_utc())
+                       topic=(topic or caption[:120]), status=status,
+                       auto_publish_allowed=status == "scheduled", planned_publish_at=scheduled_at)
     db.add(item)
     await db.flush()
     variant = ContentVariant(content_item_id=item.id, version=1, caption=caption,
@@ -189,48 +211,246 @@ async def publish_image_now(db: AsyncSession, settings: Settings, *, account_id:
     db.add(MediaAsset(instagram_account_id=account.id, content_item_id=item.id, kind="image",
                       source="upload", storage_key=key, mime_type="image/jpeg",
                       size_bytes=len(prepared.data), width=prepared.width, height=prepared.height,
-                      sha256=image_sha, status="ready", uploaded_by_user_id=user.id))
+                      sha256=image_sha, status="ready", uploaded_by_user_id=user.id,
+                      meta={"alt_text": alt_text or None, "ai_generated": ai_generated_media}))
     sp = ScheduledPost(content_item_id=item.id, variant_id=variant.id,
-                       instagram_account_id=account.id, scheduled_at=now_utc(),
-                       status="publishing", idempotency_key=idem, attempts=1)
+                       instagram_account_id=account.id, scheduled_at=scheduled_at,
+                       status=status, idempotency_key=idem,
+                       attempts=1 if status == "publishing" else 0)
     db.add(sp)
     await db.commit()
+    return _Staged(sp=sp, item=item, image_url=image_url, cropped=prepared.cropped)
 
+
+def _error_payload(exc: Exception) -> dict[str, Any]:
+    if isinstance(exc, MetaError):
+        return {"code": exc.code, "message": exc.message, **exc.details}
+    if isinstance(exc, AppError):
+        return {"code": exc.code, "message": exc.message}
+    return {"code": "PUBLISH_FAILED", "message": type(exc).__name__}
+
+
+async def _run_publish(db: AsyncSession, *, sp: ScheduledPost, item: ContentItem,
+                       account: InstagramAccount, graph: MetaGraph, image_url: str,
+                       caption: str, alt_text: str | None, ai_generated: bool,
+                       actor_type: str, actor_id: str | None, allow_retry: bool) -> PublishedPost:
+    """Container -> wait -> publish. On failure records the error (or a retry) and re-raises."""
     try:
-        container = await graph.create_image_container(
-            account.ig_user_id, image_url=image_url, caption=caption, alt_text=alt_text,
-            ai_generated=ai_generated_media)
-        sp.ig_container_id, sp.status = container, "container_created"
-        await db.commit()
+        container: str | None = None
+        if sp.ig_container_id:  # a previous attempt created a container: never publish twice
+            state = await graph.container_status(sp.ig_container_id)
+            if state == "PUBLISHED":
+                sp.status, item.status = "manual_action_required", "failed"
+                sp.last_error = {"code": "MAYBE_PUBLISHED", "message":
+                                 "Oldingi urinishda post joylangan bo'lishi mumkin — Instagram'da "
+                                 "tekshiring. Dublikat bo'lmasligi uchun qayta joylanmadi."}
+                await db.commit()
+                raise Conflict(sp.last_error["message"])
+            if state == "FINISHED":
+                container = sp.ig_container_id
+        used, total = await graph.publishing_quota(account.ig_user_id)
+        if used is not None and total is not None and used >= total:
+            raise MetaError(f"Instagram kunlik nashr limiti tugagan ({used}/{total})",
+                            retryable=True)
+        if container is None:
+            container = await graph.create_image_container(
+                account.ig_user_id, image_url=image_url, caption=caption, alt_text=alt_text,
+                ai_generated=ai_generated)
+            sp.ig_container_id, sp.status = container, "container_created"
+            await db.commit()
         await graph.wait_container_ready(container, attempts=10, delay=2.0)
         media_id = await graph.publish_container(account.ig_user_id, container)
     except Exception as exc:
-        sp.status = "failed"
-        if isinstance(exc, MetaError):
-            sp.last_error = {"code": exc.code, "message": exc.message, **exc.details}
+        if sp.status == "manual_action_required":
+            raise
+        sp.last_error = _error_payload(exc)
+        retry = (allow_retry and isinstance(exc, MetaError) and exc.retryable
+                 and sp.attempts < sp.max_attempts)
+        if retry:
+            delay_min = min(2 ** sp.attempts, 60)
+            sp.status, item.status = "scheduled", "scheduled"
+            sp.next_attempt_at = now_utc() + timedelta(minutes=delay_min)
+            level, action = "warning", "publish_retry_scheduled"
         else:
-            sp.last_error = {"code": "PUBLISH_FAILED", "message": type(exc).__name__}
-        item.status = "failed"
+            sp.status, item.status = "failed", "failed"
+            level, action = "error", "publish_failed"
         if isinstance(exc, MetaTokenInvalid):
             account.status = "reauth_required"
-        db.add(ActivityLog(actor_type="user", actor_id=str(user.id), action="publish_failed",
-                           entity_type="scheduled_post", entity_id=str(sp.id), level="error",
+        db.add(ActivityLog(actor_type=actor_type, actor_id=actor_id, action=action,
+                           entity_type="scheduled_post", entity_id=str(sp.id), level=level,
                            message=str(sp.last_error.get("message"))[:500], data=sp.last_error))
         await db.commit()
         raise
 
     permalink = await graph.permalink(media_id)
-    sp.status, item.status = "published", "published"
-    db.add(PublishedPost(scheduled_post_id=sp.id, instagram_account_id=account.id,
-                         ig_media_id=media_id, media_product_type="FEED", permalink=permalink,
-                         published_at=now_utc()))
-    db.add(ActivityLog(actor_type="user", actor_id=str(user.id), action="published",
+    sp.status, item.status, sp.last_error = "published", "published", None
+    published = PublishedPost(scheduled_post_id=sp.id, instagram_account_id=account.id,
+                              ig_media_id=media_id, media_product_type="FEED",
+                              permalink=permalink, published_at=now_utc())
+    db.add(published)
+    db.add(ActivityLog(actor_type=actor_type, actor_id=actor_id, action="published",
                        entity_type="published_post", entity_id=media_id, level="info",
                        message=f"@{account.username} ga post joylandi",
                        data={"permalink": permalink}))
     await db.commit()
-    return PublishResult(ig_media_id=media_id, permalink=permalink, image_url=image_url,
-                         cropped=prepared.cropped)
+    return published
+
+
+async def publish_image_now(db: AsyncSession, settings: Settings, *, account_id: uuid.UUID,
+                            user: User, raw_image: bytes, caption: str,
+                            alt_text: str | None, ai_generated_media: bool,
+                            topic: str | None = None) -> PublishResult:
+    caption = _validate_caption(caption)
+    account, graph = await graph_for_account(db, settings, account_id)
+    staged = await _stage_post(db, settings, account=account, user=user, raw_image=raw_image,
+                               caption=caption, alt_text=alt_text,
+                               ai_generated_media=ai_generated_media, topic=topic,
+                               scheduled_at=now_utc(), status="publishing")
+    published = await _run_publish(db, sp=staged.sp, item=staged.item, account=account,
+                                   graph=graph, image_url=staged.image_url, caption=caption,
+                                   alt_text=alt_text, ai_generated=ai_generated_media,
+                                   actor_type="user", actor_id=str(user.id), allow_retry=False)
+    return PublishResult(ig_media_id=published.ig_media_id, permalink=published.permalink,
+                         image_url=staged.image_url, cropped=staged.cropped)
+
+
+MAX_SCHEDULE_AHEAD = timedelta(days=90)
+
+
+async def schedule_image(db: AsyncSession, settings: Settings, *, account_id: uuid.UUID,
+                         user: User, raw_image: bytes, caption: str, alt_text: str | None,
+                         ai_generated_media: bool, scheduled_at: datetime,
+                         topic: str | None = None) -> ScheduledPost:
+    """Store a reviewed post for publishing at ``scheduled_at`` (UTC-aware)."""
+    caption = _validate_caption(caption)
+    now = now_utc()
+    if scheduled_at < now + timedelta(minutes=2):
+        raise ValidationFailed("Vaqt kamida 2 daqiqa keyin bo'lishi kerak")
+    if scheduled_at > now + MAX_SCHEDULE_AHEAD:
+        raise ValidationFailed("Ko'pi bilan 90 kun oldinga rejalashtirish mumkin")
+    account, _graph = await graph_for_account(db, settings, account_id)  # token must exist now
+    staged = await _stage_post(db, settings, account=account, user=user, raw_image=raw_image,
+                               caption=caption, alt_text=alt_text,
+                               ai_generated_media=ai_generated_media, topic=topic,
+                               scheduled_at=scheduled_at, status="scheduled")
+    db.add(ActivityLog(actor_type="user", actor_id=str(user.id), action="post_scheduled",
+                       entity_type="scheduled_post", entity_id=str(staged.sp.id), level="info",
+                       message=f"@{account.username} uchun post rejaga qo'shildi",
+                       data={"scheduled_at": scheduled_at.isoformat()}))
+    await db.commit()
+    return staged.sp
+
+
+async def cancel_scheduled(db: AsyncSession, post_id: uuid.UUID, user: User) -> None:
+    sp = (await db.execute(select(ScheduledPost).where(ScheduledPost.id == post_id)
+                           .with_for_update())).scalar_one_or_none()
+    if sp is None:
+        raise NotFound("Rejadagi post topilmadi")
+    if sp.status != "scheduled":
+        raise Conflict("Faqat hali joylanmagan (rejadagi) postni bekor qilish mumkin")
+    sp.status = "cancelled"
+    item = await db.get(ContentItem, sp.content_item_id)
+    if item is not None:
+        item.status = "cancelled"
+    db.add(ActivityLog(actor_type="user", actor_id=str(user.id), action="post_cancelled",
+                       entity_type="scheduled_post", entity_id=str(sp.id), level="info",
+                       message="Rejadagi post bekor qilindi", data={}))
+    await db.commit()
+
+
+async def publish_scheduled(db: AsyncSession, settings: Settings, sp: ScheduledPost) -> None:
+    """Called by the scheduler for a row it has already claimed (status='publishing')."""
+    item = await db.get(ContentItem, sp.content_item_id)
+    variant = await db.get(ContentVariant, sp.variant_id)
+    asset = (await db.execute(select(MediaAsset).where(
+        MediaAsset.content_item_id == sp.content_item_id, MediaAsset.kind == "image")
+        .order_by(MediaAsset.created_at))).scalars().first()
+    if item is None or variant is None or asset is None or not variant.caption:
+        sp.status, sp.last_error = "failed", {"code": "DATA_MISSING",
+                                              "message": "Post ma'lumotlari to'liq emas"}
+        await db.commit()
+        return
+    try:
+        account, graph = await graph_for_account(db, settings, sp.instagram_account_id)
+    except AppError as exc:
+        sp.status, item.status, sp.last_error = "failed", "failed", _error_payload(exc)
+        await db.commit()
+        return
+    try:
+        image_url = _storage(settings, db).public_url(asset.storage_key)
+    except AppError as exc:
+        sp.status, item.status, sp.last_error = "failed", "failed", _error_payload(exc)
+        await db.commit()
+        return
+    meta = asset.meta or {}
+    with contextlib.suppress(Exception):  # outcome is already recorded on the row
+        await _run_publish(db, sp=sp, item=item, account=account, graph=graph,
+                           image_url=image_url, caption=variant.caption,
+                           alt_text=meta.get("alt_text"),
+                           ai_generated=bool(meta.get("ai_generated")),
+                           actor_type="system", actor_id="scheduler", allow_retry=True)
+
+
+async def upcoming_posts(db: AsyncSession, limit: int = 100) -> list[dict[str, Any]]:
+    rows = (await db.execute(
+        select(ScheduledPost, ContentVariant, InstagramAccount)
+        .join(ContentVariant, ContentVariant.id == ScheduledPost.variant_id)
+        .join(InstagramAccount, InstagramAccount.id == ScheduledPost.instagram_account_id)
+        .where(ScheduledPost.status.in_(("scheduled", "publishing", "container_created",
+                                         "manual_action_required")))
+        .order_by(ScheduledPost.scheduled_at).limit(limit)
+    )).all()
+    return [{
+        "id": str(sp.id), "status": sp.status, "username": acc.username,
+        "caption": (v.caption or "")[:200], "scheduled_at": sp.scheduled_at.isoformat(),
+        "attempts": sp.attempts,
+        "next_attempt_at": sp.next_attempt_at.isoformat() if sp.next_attempt_at else None,
+        "error": (sp.last_error or {}).get("message"),
+    } for sp, v, acc in rows]
+
+
+TOKEN_REFRESH_AFTER = timedelta(days=7)
+
+
+async def refresh_instagram_tokens(db: AsyncSession, settings: Settings) -> int:
+    """Refresh Instagram-Login tokens older than 7 days. Returns the number refreshed."""
+    cutoff = now_utc() - TOKEN_REFRESH_AFTER
+    creds = (await db.execute(select(OAuthCredential).where(
+        OAuthCredential.provider == "instagram", OAuthCredential.status == "valid",
+        (OAuthCredential.last_refreshed_at.is_(None)) | (OAuthCredential.last_refreshed_at < cutoff),
+    ))).scalars().all()
+    cipher = _cipher(settings)
+    done = 0
+    for cred in creds:
+        account = await db.get(InstagramAccount, cred.instagram_account_id)
+        try:
+            data = await refresh_instagram_token(cipher.decrypt(cred.access_token_encrypted))
+        except MetaTokenInvalid as exc:
+            cred.status = "invalid"
+            if account is not None:
+                account.status = "reauth_required"
+            db.add(ActivityLog(actor_type="system", actor_id="scheduler",
+                               action="token_refresh_failed", entity_type="instagram_account",
+                               entity_id=str(cred.instagram_account_id), level="error",
+                               message="Instagram tokeni yaroqsiz — akkauntni qayta ulang",
+                               data={"code": exc.code}))
+            await db.commit()
+            continue
+        except MetaError as exc:  # transient: try again on the next run
+            log.warning("token refresh deferred: %s", exc.code)
+            continue
+        cred.access_token_encrypted = cipher.encrypt(str(data["access_token"]))
+        cred.key_version = cipher.active_key_version
+        cred.last_refreshed_at = now_utc()
+        expires_in = data.get("expires_in")
+        cred.expires_at = (now_utc() + timedelta(seconds=int(expires_in))) if expires_in else None
+        db.add(ActivityLog(actor_type="system", actor_id="scheduler", action="token_refreshed",
+                           entity_type="instagram_account",
+                           entity_id=str(cred.instagram_account_id), level="info",
+                           message="Instagram tokeni yangilandi", data={}))
+        await db.commit()
+        done += 1
+    return done
 
 
 async def recent_posts(db: AsyncSession, limit: int = 30) -> list[dict[str, Any]]:
@@ -244,6 +464,7 @@ async def recent_posts(db: AsyncSession, limit: int = 30) -> list[dict[str, Any]
     return [{
         "id": str(sp.id), "status": sp.status, "username": acc.username,
         "caption": (v.caption or "")[:200], "created_at": sp.created_at.isoformat(),
+        "scheduled_at": sp.scheduled_at.isoformat(),
         "permalink": pp.permalink if pp else None, "ig_media_id": pp.ig_media_id if pp else None,
         "error": (sp.last_error or {}).get("message"),
     } for sp, v, acc, pp in rows]

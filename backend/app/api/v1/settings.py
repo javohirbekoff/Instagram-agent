@@ -18,6 +18,7 @@ from app.api.deps import (
 )
 from app.core.config import Settings
 from app.integrations.llm.registry import provider_statuses
+from app.integrations.storage import builtin_storage_usable, s3_configured
 from app.services.audit import record_audit
 from app.services.runtime_settings import describe, load_overrides, save_values
 
@@ -41,8 +42,7 @@ def meta_configured(s: Settings) -> bool:
 
 
 def storage_configured(s: Settings) -> bool:
-    return bool(s.s3_endpoint_url and s.s3_bucket and s.s3_access_key_id
-                and s.s3_secret_access_key.get_secret_value() and s.s3_public_base_url)
+    return s3_configured(s)
 
 
 def integration_statuses(settings: Settings) -> IntegrationsOut:
@@ -62,10 +62,15 @@ def integration_statuses(settings: Settings) -> IntegrationsOut:
         key="meta", name="Meta / Instagram", connected=meta_configured(settings),
         detail=None if meta_configured(settings) else "Meta App ID, App Secret, Graph API versiyasi kerak",
     ))
-    items.append(IntegrationStatus(
-        key="storage", name="Rasm saqlash (S3 / R2)", connected=storage_configured(settings),
-        detail=None if storage_configured(settings) else "S3 endpoint, bucket, kalitlar va Public URL kerak",
-    ))
+    if storage_configured(settings):
+        storage_ok, storage_detail = True, "Cloudflare R2 / S3"
+    elif builtin_storage_usable(settings):
+        storage_ok, storage_detail = True, "Ichki saqlash (server bazasi)"
+    else:
+        storage_ok, storage_detail = False, ("Lokal kompyuterda ishlamaydi: Instagram localhost'ga "
+                                             "kira olmaydi. Railway'ga joylang yoki R2 ulang")
+    items.append(IntegrationStatus(key="storage", name="Rasm saqlash", connected=storage_ok,
+                                   detail=storage_detail))
     items.append(IntegrationStatus(key="google", name="Google login",
                                    connected=settings.google_configured))
     return IntegrationsOut(active_llm=active, items=items)

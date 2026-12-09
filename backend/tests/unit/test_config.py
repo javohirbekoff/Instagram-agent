@@ -42,3 +42,13 @@ def test_production_ok() -> None:
         app_base_url="https://app.example.com",
     )
     assert s.is_production and s.cookie_secure
+
+
+def test_builtin_storage_needs_public_https() -> None:
+    from app.core.config import Settings
+    from app.integrations.storage import builtin_storage_usable
+
+    assert not builtin_storage_usable(Settings(app_base_url="http://localhost:8000"))
+    assert not builtin_storage_usable(Settings(app_base_url="https://localhost:8000"))
+    assert not builtin_storage_usable(Settings(app_base_url="http://agent.example.com"))
+    assert builtin_storage_usable(Settings(app_base_url="https://xasan.up.railway.app"))

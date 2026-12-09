@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -14,7 +16,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.deps import SuperAdmin
+from app.api.deps import DbDep, SuperAdmin
 from app.api.error_handlers import register_error_handlers
 from app.api.v1 import health
 from app.api.v1.router import api_router
@@ -26,7 +28,8 @@ from app.db.session import get_async_engine
 log = logging.getLogger("app")
 WEB_DIR = Path(__file__).resolve().parent / "web"
 DASHBOARD_CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' https: data: blob:; connect-src 'self'; frame-ancestors 'none'; "
     "base-uri 'self'; form-action 'self' https://accounts.google.com"
 )
@@ -43,8 +46,19 @@ SECURITY_HEADERS = {
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     log.info("API starting")
+    settings = get_settings()
+    stop = asyncio.Event()
+    task: asyncio.Task[None] | None = None
+    if settings.scheduler_enabled and settings.app_env != "test":
+        from app.services.scheduler import scheduler_loop
+
+        task = asyncio.create_task(scheduler_loop(stop), name="scheduler")
     yield
     log.info("API shutting down: closing pools")
+    if task is not None:
+        stop.set()
+        with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
     await get_redis().aclose()
     await get_async_engine().dispose()
 
@@ -93,6 +107,22 @@ def create_app() -> FastAPI:
 
     # ---- Web dashboard (same origin as the API: one Railway service) ----
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    @app.get("/media/{key:path}", include_in_schema=False)
+    async def media(key: str, db: DbDep) -> Response:
+        """Public image download for Instagram (built-in storage). Keys are unguessable."""
+        from sqlalchemy import select
+
+        from app.models import MediaBlob
+
+        if len(key) > 512 or ".." in key:
+            return Response(status_code=404)
+        blob = (await db.execute(select(MediaBlob).where(MediaBlob.key == key))).scalar_one_or_none()
+        if blob is None:
+            return Response(status_code=404)
+        return Response(content=blob.data, media_type=blob.content_type, headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff"})
 
     @app.get("/", include_in_schema=False)
     async def dashboard() -> FileResponse:

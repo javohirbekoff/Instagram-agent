@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -19,6 +20,7 @@ from app.api.deps import (
     DbDep,
     EffectiveSettingsDep,
     RedisDep,
+    SettingsDep,
     SuperAdmin,
     rate_limit,
     require_roles,
@@ -26,6 +28,7 @@ from app.api.deps import (
 from app.api.v1.settings import meta_configured
 from app.core.errors import AppError, ValidationFailed
 from app.core.oauth_utils import random_token
+from app.core.timeutil import to_utc
 from app.integrations.meta.graph import exchange_unified_login_code
 from app.models import InstagramAccount, User
 from app.services import instagram_service as svc
@@ -87,7 +90,7 @@ async def disconnect(account_id: uuid.UUID, _: SuperAdmin, db: DbDep) -> None:
 @router.get("/oauth/start", status_code=302)
 async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsDep) -> RedirectResponse:
     if not meta_configured(settings) or not settings.meta_login_url:
-        return RedirectResponse("/?tab=keys&error=meta_not_configured", status_code=302)
+        return RedirectResponse("/?view=keys&error=meta_not_configured", status_code=302)
     state = random_token(32)
     await redis.set(_STATE + state, json.dumps({"user_id": str(user.id)}), ex=600)
     parts = urlsplit(settings.meta_login_url)
@@ -104,9 +107,9 @@ async def oauth_callback(
     error: Annotated[str | None, Query(max_length=256)] = None,
 ) -> RedirectResponse:
     if error or not code or not state:
-        return RedirectResponse("/?tab=accounts&error=instagram_denied", status_code=302)
+        return RedirectResponse("/?view=accounts&error=instagram_denied", status_code=302)
     if await redis.getdel(_STATE + state) is None:
-        return RedirectResponse("/?tab=accounts&error=state_expired", status_code=302)
+        return RedirectResponse("/?view=accounts&error=state_expired", status_code=302)
     try:
         token = await exchange_unified_login_code(
             version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
@@ -116,8 +119,8 @@ async def oauth_callback(
                                                 expires_in=token.get("expires_in"))
     except AppError as exc:
         log.warning("Instagram OAuth failed: %s", exc.code)
-        return RedirectResponse(f"/?tab=accounts&error={exc.code.lower()}", status_code=302)
-    return RedirectResponse(f"/?tab=accounts&connected={len(accounts)}", status_code=302)
+        return RedirectResponse(f"/?view=accounts&error={exc.code.lower()}", status_code=302)
+    return RedirectResponse(f"/?view=accounts&connected={len(accounts)}", status_code=302)
 
 
 class PublishOut(BaseModel):
@@ -152,6 +155,46 @@ async def publish(
                       cropped=r.cropped)
 
 
+class ScheduleOut(BaseModel):
+    id: str
+    scheduled_at: str
+
+
+@router.post("/accounts/{account_id}/schedule", response_model=ScheduleOut, status_code=201,
+             dependencies=[Csrf, Depends(rate_limit("schedule", 30, 60))])
+async def schedule(
+    account_id: uuid.UUID, user: Editor, db: DbDep, settings: EffectiveSettingsDep,
+    image: Annotated[UploadFile, File()],
+    caption: Annotated[str, Form(max_length=2200)],
+    scheduled_at: Annotated[str, Form(max_length=40, description="ISO vaqt; zonasiz bo'lsa Asia/Tashkent")],
+    alt_text: Annotated[str | None, Form(max_length=1000)] = None,
+    ai_generated_media: Annotated[bool, Form()] = False,
+    topic: Annotated[str | None, Form(max_length=500)] = None,
+) -> ScheduleOut:
+    try:
+        when = to_utc(datetime.fromisoformat(scheduled_at))
+    except ValueError as exc:
+        raise ValidationFailed("Vaqt formati noto'g'ri") from exc
+    raw = await image.read(MAX_UPLOAD_BYTES + 1)
+    sp = await svc.schedule_image(db, settings, account_id=account_id, user=user, raw_image=raw,
+                                  caption=caption, alt_text=alt_text,
+                                  ai_generated_media=ai_generated_media, scheduled_at=when,
+                                  topic=topic)
+    return ScheduleOut(id=str(sp.id), scheduled_at=sp.scheduled_at.isoformat())
+
+
+@router.get("/scheduled")
+async def scheduled(_: CurrentUser, db: DbDep, settings: SettingsDep) -> dict[str, Any]:
+    return {"scheduler_enabled": settings.scheduler_enabled,
+            "items": await svc.upcoming_posts(db)}
+
+
+@router.post("/scheduled/{post_id}/cancel", status_code=204, dependencies=[Csrf])
+async def cancel(post_id: uuid.UUID, user: Editor, db: DbDep) -> None:
+    await svc.cancel_scheduled(db, post_id, user)
+
+
 @router.get("/posts")
-async def posts(_: CurrentUser, db: DbDep) -> list[dict[str, Any]]:
-    return await svc.recent_posts(db)
+async def posts(_: CurrentUser, db: DbDep,
+                limit: Annotated[int, Query(ge=1, le=200)] = 30) -> list[dict[str, Any]]:
+    return await svc.recent_posts(db, limit=limit)

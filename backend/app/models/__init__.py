@@ -29,6 +29,7 @@ from app.models.system import (
     APIUsage,
     AuditEvent,
     CostRecord,
+    MediaBlob,
     Notification,
     SystemSetting,
 )
@@ -62,6 +63,7 @@ __all__ = [
     "OAuthCredential",
     "PublishedPost",
     "ScheduledPost",
+    "MediaBlob",
     "SystemSetting",
     "User",
 ]

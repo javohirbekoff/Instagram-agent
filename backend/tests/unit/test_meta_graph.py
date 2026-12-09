@@ -102,3 +102,26 @@ async def test_exchange_code_error() -> None:
     with pytest.raises(MetaError):
         await exchange_unified_login_code(version="v26.0", app_id="1", app_secret="s",
                                           redirect_uri="https://x/cb", code="c", transport=t)
+
+
+async def test_refresh_instagram_token_ok_and_invalid() -> None:
+    from app.integrations.meta.graph import MetaTokenInvalid, refresh_instagram_token
+
+    seen: list[httpx.Request] = []
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"access_token": "IGAAnew", "token_type": "bearer",
+                                         "expires_in": 5183944})
+
+    data = await refresh_instagram_token("IGAAold", transport=httpx.MockTransport(ok))
+    assert data["access_token"] == "IGAAnew"
+    url = seen[0].url
+    assert url.host == "graph.instagram.com" and url.path == "/refresh_access_token"
+    assert url.params["grant_type"] == "ig_refresh_token"
+
+    def bad(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": 190, "message": "expired"}})
+
+    with pytest.raises(MetaTokenInvalid):
+        await refresh_instagram_token("IGAAold", transport=httpx.MockTransport(bad))

@@ -66,10 +66,15 @@ class GoogleOAuthClient:
         except httpx.HTTPError as exc:
             raise GoogleOAuthError("Google token endpoint unreachable") from exc
         if resp.status_code != 200:
-            # Never log the body verbatim: it may echo the code.
+            # Only Google's short error code (e.g. invalid_client, redirect_uri_mismatch,
+            # invalid_grant) — never the full body.
+            try:
+                google_error = str(resp.json().get("error", ""))[:64]
+            except ValueError:
+                google_error = ""
             raise GoogleOAuthError(
-                "Google rejected the authorization code",
-                details={"status": resp.status_code},
+                f"Google rejected the authorization code ({google_error or resp.status_code})",
+                details={"status": resp.status_code, "google_error": google_error},
             )
         payload: dict[str, Any] = resp.json()
         if "id_token" not in payload:
@@ -83,9 +88,10 @@ class GoogleOAuthClient:
                 token,
                 google_requests.Request(),
                 self.client_id,
+                clock_skew_in_seconds=30,  # tolerate small PC clock drift
             )
         except ValueError as exc:
-            raise GoogleOAuthError("Invalid Google id_token") from exc
+            raise GoogleOAuthError(f"Invalid Google id_token: {str(exc)[:150]}") from exc
         return identity_from_claims(claims, client_id=self.client_id, expected_nonce=expected_nonce)
 
 

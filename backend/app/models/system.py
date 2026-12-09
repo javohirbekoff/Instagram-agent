@@ -112,7 +112,8 @@ class SystemSetting(UUIDPk, Timestamps, Base):
     )
 
     key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
-    value: Mapped[Any | None] = mapped_column(JSONB)
+    # none_as_null: Python None -> SQL NULL (not JSON 'null'); required by secret_not_plain.
+    value: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     value_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
     is_secret: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -136,3 +137,15 @@ class AuditEvent(UUIDPk, Timestamps, Base):
     ip_hash: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(300))
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class MediaBlob(UUIDPk, Timestamps, Base):
+    """Built-in image storage: used when no S3/R2 is configured. Served publicly at
+    ``APP_BASE_URL/media/<key>`` so Instagram can download it (keys contain random UUIDs)."""
+
+    __tablename__ = "media_blobs"
+
+    key: Mapped[str] = mapped_column(String(512), unique=True, nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

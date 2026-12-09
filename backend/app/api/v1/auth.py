@@ -76,7 +76,7 @@ async def google_callback(
             user_agent=request.headers.get("user-agent"),
         )
     except AppError as exc:
-        log.warning("Google login failed: %s", exc.code)
+        log.warning("Google login failed: %s — %s", exc.code, exc.message)
         return _login_error_redirect(settings.app_base_url, exc.code.lower())
 
     sid, session = await store.create(

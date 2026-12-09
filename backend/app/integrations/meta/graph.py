@@ -176,6 +176,10 @@ class MetaGraph:
             raise MetaError("Nashr javobida media ID yo'q")
         return mid
 
+    async def container_status(self, container_id: str) -> str | None:
+        data = await self.get(container_id, fields="status_code")
+        return data.get("status_code")
+
     async def permalink(self, media_id: str) -> str | None:
         try:
             return (await self.get(media_id, fields="permalink")).get("permalink")
@@ -203,4 +207,30 @@ async def exchange_unified_login_code(*, version: str, app_id: str, app_secret: 
         payload = {}
     if resp.status_code >= 400 or "error" in payload or "access_token" not in payload:
         raise classify_error(resp.status_code, payload or {"error": {"message": "no access_token"}})
+    return payload
+
+
+async def refresh_instagram_token(token: str, *,
+                                  transport: httpx.AsyncBaseTransport | None = None
+                                  ) -> dict[str, Any]:
+    """Refresh a long-lived Instagram User access token (graph.instagram.com).
+
+    Meta only refreshes tokens that are at least 24 hours old and still valid; the response
+    carries a new token and ``expires_in`` seconds. Unversioned endpoint per Instagram docs.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=20.0, transport=transport) as c:
+            resp = await c.get(f"{HOSTS['instagram']}/refresh_access_token",
+                               params={"grant_type": "ig_refresh_token", "access_token": token})
+    except httpx.HTTPError as exc:
+        raise MetaError("Instagram token yangilash endpointi bilan bog'lanib bo'lmadi",
+                        retryable=True) from exc
+    try:
+        payload: dict[str, Any] = resp.json()
+    except ValueError:
+        payload = {}
+    if resp.status_code >= 400 or "error" in payload:
+        raise classify_error(resp.status_code, payload)
+    if not payload.get("access_token"):
+        raise MetaError("Token yangilash javobida access_token yo'q")
     return payload

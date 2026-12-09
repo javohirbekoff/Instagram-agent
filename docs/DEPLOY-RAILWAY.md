@@ -50,11 +50,11 @@ GOOGLE_ADMIN_EMAIL=<sizning gmail>
 2. **Kalitlar** sahifasi:
    - **AI:** Claude, ChatGPT yoki Gemini'dan bittasining API key + model nomi.
    - **Meta:** App ID, App Secret, Graph API versiyasi (masalan `v26.0`), Unified Login **Login URL**. Sahifada ko'rsatilgan **Redirect URL** ni Meta konfiguratsiyasiga qo'shing.
-   - **Rasm saqlash:** Cloudflare R2 (pastga qarang).
+   - **Rasm saqlash:** shart emas — bo'sh qolsa rasmlar serverning o'z bazasida saqlanadi va `APP_BASE_URL/media/...` orqali Instagram'ga beriladi. Ko'p rasm bo'lsa Cloudflare R2 (pastga qarang).
 3. **Instagram akkauntlar** → **Instagram'ni ulash** (yoki token bilan).
 4. **Post yaratish** → mavzu → **AI bilan yaratish** → tahrirlash → rasm → **Instagram'ga joylash**.
 
-## Cloudflare R2 (rasm saqlash, bepul tarif)
+## Cloudflare R2 (ixtiyoriy, bepul tarif)
 Instagram rasmni ommaviy HTTPS manzildan o'zi yuklab oladi, shuning uchun ommaviy bucket kerak.
 1. https://dash.cloudflare.com → **R2 Object Storage** → **Create bucket** (masalan `xasan-media`).
 2. Bucket → **Settings → Public access → R2.dev subdomain → Allow**. Chiqqan `https://pub-....r2.dev` → **Public URL**.
@@ -64,3 +64,10 @@ Instagram rasmni ommaviy HTTPS manzildan o'zi yuklab oladi, shuning uchun ommavi
 - `/ready` → `migrations: pending` → Pre-deploy Command to'g'ri yozilganini tekshiring.
 - Login'dan keyin `access_denied` → `GOOGLE_ADMIN_EMAIL` aynan siz kirgan Gmail'mi?
 - Railway → servis → **Deployments → View logs** dagi xatoni menga yuboring (kalitlarni yashirib).
+
+
+## Avtomatik joylash (scheduler)
+- Rejalashtiruvchi API jarayonining ichida ishlaydi — alohida worker servis kerak emas.
+- Railway'da servis **doim yoniq** bo'lishi kerak: Settings → **Serverless (App Sleeping) o'chiq**. Servis uxlasa, rejadagi postlar o'z vaqtida chiqmaydi (uyg'ongach chiqadi).
+- Bir nechta replika bo'lsa ham post ikki marta joylanmaydi (Redis lock + `FOR UPDATE SKIP LOCKED`).
+- To'xtatish: `SCHEDULER_ENABLED=false`.

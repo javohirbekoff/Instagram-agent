@@ -1,9 +1,15 @@
 """Global test configuration. Must not import third-party app deps at module level so that
 pure unit tests run in minimal environments."""
 
+import asyncio
 import os
+import sys
 
 from cryptography.fernet import Fernet
+
+# psycopg's async mode cannot run on Windows' default ProactorEventLoop.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # type: ignore[attr-defined]
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("APP_BASE_URL", "http://localhost:3000")

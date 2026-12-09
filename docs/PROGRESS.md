@@ -73,3 +73,29 @@ Yangi Meta ilovalar Instagram Login'ni sozlay olmaydi → Instagram ulanishi **U
 - Image va Video generation provider (Phase 5)
 - Object storage: Cloudflare R2 / AWS S3 / Railway Bucket
 - Raqobatchilar moduli uchun Facebook Page + Facebook Login
+
+## 2026-12-09 — Dashboard qayta dizayn
+- `backend/app/web/` (index.html, app.css, app.js) to'liq qayta yozildi: chap menyu, KPI kartalar, 14 kunlik post grafigi, xizmatlar holati, agent konsoli (topshiriq → qadamlar timeline → Instagram telefon ko'rinishi), akkaunt kartalari, kalitlar sahifasi, tungi rejim.
+- Faqat haqiqiy ma'lumot: obunachilar/postlar Instagram API'dan, grafik bazadagi joylangan postlardan. Ma'lumot bo'lmasa "—" yoki bo'sh holat.
+- Agent timeline soxta progress ko'rsatmaydi: AI javobi kelguncha bitta "ishlamoqda" qadami va real soniya hisoblagichi.
+- `GET /instagram/posts?limit=` (1–200) qo'shildi; OAuth redirectlari `?view=` ga o'tkazildi; CSP Google Fonts uchun kengaytirildi.
+- Tekshirildi: `node --check`, `py_compile`, Playwright skrinshotlari (test javoblari bilan, xatosiz). Foydalanuvchi brauzerida va pytest bilan hali tekshirilmagan.
+
+## 2026-12-09 (2) — Dashboard dizayni qayta ishlandi
+- Foydalanuvchi talabi: "AI yasagandek" emas, professional mahsulotdek ko'rinsin. Gradient logo, binafsha rang, yumaloq kartalar va pill'lar olib tashlandi.
+- Yangi tizim: IBM Plex Sans/Mono, neytral kulrang fon, bitta ko'k aksent, 6px radius, 1px chiziqlar, zich jadvallar, holat nuqtalari, Y-o'qli grafik, ish jurnali (haqiqiy vaqt belgilari bilan), buyruq satri (Enter — ishga tushirish), sidebar tepasida ulangan Instagram akkaunt.
+- Tekshirildi: `node --check`, Playwright skrinshotlari (light/dark, test javoblari bilan, JS xatosiz). Foydalanuvchi brauzerida hali ko'rilmagan.
+
+## 2026-12-09 (3) — Rejalashtirish va token yangilash
+- `POST /instagram/accounts/{id}/schedule` (rasm hoziroq R2'ga yuklanadi, vaqt Toshkent bo'yicha, 2 daqiqa – 90 kun), `GET /instagram/scheduled`, `POST /instagram/scheduled/{id}/cancel`.
+- `app/services/scheduler.py`: API ichidagi fon tsikli (har 30 s). Redis lock bilan bitta lider, `FOR UPDATE SKIP LOCKED` bilan qatorlarni band qilish. Faqat odam rejalashtirgan postlar joylanadi.
+- Qayta urinish: faqat Meta "retryable" xatolarida, 2^n daqiqa (max 60), ko'pi bilan 5 urinish. Avvalgi container `PUBLISHED` bo'lsa yoki jarayon 15 daqiqadan ko'p uzilib qolsa — `manual_action_required` (dublikat post chiqarmaslik uchun qayta joylanmaydi).
+- Instagram Login tokenlari 7 kundan eski bo'lsa har 6 soatda `graph.instagram.com/refresh_access_token` orqali yangilanadi; yaroqsiz bo'lsa akkaunt `reauth_required`.
+- Dashboard: Nashr panelida "Hozir / Rejalashtirish", Postlar sahifasida "Rejadagi postlar" (bekor qilish) va "Tarix".
+- Testlar yozildi: `tests/integration/test_scheduler.py` (5 ta), `test_meta_graph.py` ga token yangilash testi. **Bu muhitda ishga tushirilmadi** (FastAPI/SQLAlchemy o'rnatilmagan) — foydalanuvchi kompyuterida `pytest` bilan tekshirish kerak. JS `node --check` va Playwright skrinshotlari bilan tekshirildi.
+- Haqiqiy Meta bilan sinalmagan.
+
+## 2026-12-09 (4) — Ichki rasm saqlash (R2 ixtiyoriy)
+- Foydalanuvchi talabi: R2 o'rniga oddiyroq yo'l. `media_blobs` jadvali (migratsiya `0002`), `DbStorage`, ochiq `GET /media/{key}`. R2/S3 kalitlari kiritilsa — R2, bo'lmasa — ichki saqlash (`get_storage`).
+- Ichki saqlash faqat ochiq https `APP_BASE_URL` da ishlaydi (Railway). Localhost'da aniq xato beradi: Instagram localhost'dan rasm ololmaydi.
+- Testlar yozildi (`test_builtin_storage_serves_media_and_refuses_localhost`, `test_builtin_storage_needs_public_https`), jadvallar soni testi 30 ga yangilandi. Bu muhitda ishga tushirilmadi.

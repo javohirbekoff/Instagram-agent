@@ -58,3 +58,10 @@ async def test_lock_exclusive(redis) -> None:  # type: ignore[no-untyped-def]
                 pass
     async with redis_lock(redis, "publish:1", 30):
         pass
+    assert await redis.get("lock:publish:1") is None  # released
+
+
+async def test_lock_does_not_delete_someone_elses_lock(redis) -> None:  # type: ignore[no-untyped-def]
+    async with redis_lock(redis, "publish:2", 30):
+        await redis.set("lock:publish:2", "other-owner")  # simulate expiry + re-acquire
+    assert await redis.get("lock:publish:2") == b"other-owner"

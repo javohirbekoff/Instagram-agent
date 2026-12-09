@@ -30,7 +30,7 @@ def _jpeg() -> bytes:
 async def test_dashboard_served_with_csp(app_client) -> None:  # type: ignore[no-untyped-def]
     client, _ = app_client
     r = await client.get("/")
-    assert r.status_code == 200 and "XASAN AI SOCIAL MANAGER" in r.text
+    assert r.status_code == 200 and "Xasan AI" in r.text
     assert "script-src 'self'" in r.headers["content-security-policy"]
     assert (await client.get("/static/app.js")).status_code == 200
 
@@ -106,7 +106,7 @@ async def test_connect_and_publish_with_duplicate_protection(app_client, monkeyp
             assert content_type == "image/jpeg" and data[:2] == b"\xff\xd8"
             return f"https://cdn.example.com/{key}"
 
-    monkeypatch.setattr("app.services.instagram_service.S3Storage", FakeStorage)
+    monkeypatch.setattr("app.services.instagram_service._storage", lambda settings, db: FakeStorage(settings))
 
     r = await client.post("/api/v1/instagram/accounts/token", headers=h, json={"access_token": "EAAB" + "x" * 40})
     assert r.status_code == 200, r.text
@@ -131,3 +131,26 @@ async def test_connect_and_publish_with_duplicate_protection(app_client, monkeyp
                                 files={"image": ("x.jpg", b"not an image", "image/jpeg")},
                                 data={"caption": "boshqa post"})
     assert not_img.status_code == 400
+
+
+async def test_builtin_storage_serves_media_and_refuses_localhost(app_client, db) -> None:  # type: ignore[no-untyped-def]
+    from app.core.config import Settings
+    from app.core.errors import ProviderNotConnected
+    from app.integrations.storage import DbStorage, get_storage
+
+    client, _ = app_client
+    local = Settings(app_base_url="http://localhost:8000")
+    with pytest.raises(ProviderNotConnected):
+        get_storage(local, db)
+
+    public = Settings(app_base_url="https://agent.example.com")
+    storage = get_storage(public, db)
+    assert isinstance(storage, DbStorage)
+    url = await storage.put("instagram/abc/2026/12/x.jpg", _jpeg(), "image/jpeg")
+    await db.commit()
+    assert url == "https://agent.example.com/media/instagram/abc/2026/12/x.jpg"
+
+    r = await client.get("/media/instagram/abc/2026/12/x.jpg")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert r.content[:2] == b"\xff\xd8"
+    assert (await client.get("/media/nope.jpg")).status_code == 404

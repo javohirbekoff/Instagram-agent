@@ -31,7 +31,7 @@ def test_upgrade_creates_all_tables_and_downgrade_is_clean(migrated_db: str) -> 
     engine = create_engine(migrated_db, poolclass=NullPool)
     tables = set(inspect(engine).get_table_names())
     assert set(Base.metadata.tables) <= tables
-    assert len(Base.metadata.tables) == 29
+    assert len(Base.metadata.tables) == 30  # 29 + media_blobs (built-in image storage)
 
     command.downgrade(alembic_config(), "base")
     assert set(inspect(engine).get_table_names()) <= {"alembic_version"}
