@@ -52,3 +52,24 @@ Saytdagi **Avtopilot** sahifasi:
 
 Statistikani o'qish uchun Instagram tokenida `instagram_manage_insights` ruxsati bo'lishi
 kerak; bo'lmasa faoliyat lentasida ogohlantirish chiqadi va kontent baribir joylanaveradi.
+
+## Agentga buyruq berish
+
+Bosh sahifadagi **«Agentga buyruq bering»** oynasiga oddiy so'z bilan yozing. Misollar:
+
+- «Bugun 12:00 da auditoriyamga mos Reels va Story joyla, keyin 7 kunlik statistikani ber»
+- «Keyingi 30 kun uchun reja tuz: har kuni 1 post, kun ora Reels, har kuni 2 ta Story»
+- «Oxirgi 30 kunlik statistikani tahlil qil, nima qilishim kerak?»
+- «Avtopilotni o'chir» / «Mavzuni sport ovqatlanishiga o'zgartir»
+
+Agent buyruqni tahlil qiladi va:
+
+1. Har bir vazifani aniq sana, soat va formatga ajratadi (reja **Avtopilot → Buyruq bo'yicha reja** bo'limida ko'rinadi, istalganini bekor qilish mumkin).
+2. Har bir vazifani vaqtidan taxminan 1 soat oldin tayyorlaydi (matn, rasm yoki video), sifatini tekshiradi va o'z vaqtida joylaydi. Avtopilot o'chiq bo'lsa ham buyruq bajariladi.
+3. Statistika so'ralsa — Instagram'dan haqiqiy raqamlarni olib, tahlil va tavsiyalar yozadi. Raqamlar o'ylab topilmaydi.
+
+Chegaralar: bir kunda ko'pi bilan 3 post, 2 Reels, 5 Story (Instagram spam deb hisoblamasligi uchun); 90 kundan uzoq reja qabul qilinmaydi; o'tib ketgan vaqt bugun bo'lsa — 15 daqiqadan keyinga ko'chiriladi. Reja bor kunlarda avtopilot o'zidan qo'shimcha kontent qo'shmaydi.
+
+## Statistika paneli
+
+Bosh sahifada: qamrov, ko'rishlar, profil tashriflari, faol auditoriya, reaksiyalar, obunachilar (7 yoki 30 kun), kunlik qamrov grafigi, formatlar bo'yicha o'rtacha natija, eng yaxshi joylash soatlari va eng yaxshi postlar. Akkaunt statistikasi uchun `instagram_manage_insights` ruxsati kerak; ruxsat bo'lmasa, panel buni ochiq yozadi.

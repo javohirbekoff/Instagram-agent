@@ -110,3 +110,18 @@ def test_caption_hashtags_not_duplicated() -> None:
                                          caption="Hook line here text and more #a"))
     assert cap.endswith("\n\n#b") and cap.count("#a") == 1
     assert tags == ["#a", "#b"]
+
+
+def test_best_hours_groups_by_local_hour_and_ignores_unmeasured():
+    from app.services.analytics import best_hours
+
+    posts = [
+        {"published_at": "2026-12-01T14:05:00+00:00", "engagement_rate": 8.0},  # 19:05 Tashkent
+        {"published_at": "2026-12-02T14:40:00+00:00", "engagement_rate": 6.0},  # 19:40
+        {"published_at": "2026-12-03T07:00:00+00:00", "engagement_rate": 3.0},  # 12:00
+        {"published_at": "2026-12-04T07:00:00+00:00", "engagement_rate": None},
+    ]
+    rows = best_hours(posts, "Asia/Tashkent")
+    assert rows[0] == {"hour": 19, "posts": 2, "avg_engagement_rate": 7.0}
+    assert rows[1] == {"hour": 12, "posts": 1, "avg_engagement_rate": 3.0}
+    assert len(rows) == 2

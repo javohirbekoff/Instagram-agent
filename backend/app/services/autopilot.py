@@ -403,7 +403,7 @@ async def publish_failures_24h(db: AsyncSession, state: dict[str, Any], now: dat
     return int((await db.execute(
         select(func.count()).select_from(ScheduledPost)
         .join(ContentItem, ContentItem.id == ScheduledPost.content_item_id)
-        .where(ContentItem.subtype == "autopilot",
+        .where(ContentItem.subtype.in_(("autopilot", "plan")),
                ScheduledPost.status.in_(("failed", "manual_action_required")),
                func.coalesce(ScheduledPost.updated_at, ScheduledPost.created_at) >= since)
     )).scalar_one())
@@ -412,23 +412,28 @@ async def publish_failures_24h(db: AsyncSession, state: dict[str, Any], now: dat
 # ------------------------------------------------------------------ generation
 async def make_candidate(llm: LLMProvider, settings: Settings, cfg: AutopilotConfig, *,
                          niche: str, fmt: Format, recent: list[str], perf: str,
-                         today: date) -> Candidate:
+                         today: date, fixed: IdeaOut | None = None) -> Candidate:
     """Idea -> 29-hook post -> AI review. Retries once with a new idea if the first one is a
     duplicate or fails the quality gate. Raises AppError when nothing good enough came out."""
     mt, mr_ = settings.ai_max_output_tokens, settings.ai_max_retries
     extra, last_reason = "", ""
     for _attempt in range(2):
-        idea = (await generate_structured(
-            llm, schema=IdeaOut,
-            system="You are the content strategist of an Instagram account. " + SYSTEM_BASE,
-            user=idea_prompt(cfg, niche, fmt, recent, perf, today, extra),
-            max_tokens=1500, max_retries=mr_)).value
-        if is_duplicate(idea.topic, recent):
+        if fixed is not None:  # the owner chose the topic (command / plan): keep it
+            idea = fixed
+        else:
+            idea = (await generate_structured(
+                llm, schema=IdeaOut,
+                system="You are the content strategist of an Instagram account. " + SYSTEM_BASE,
+                user=idea_prompt(cfg, niche, fmt, recent, perf, today, extra),
+                max_tokens=1500, max_retries=mr_)).value
+        if fixed is None and is_duplicate(idea.topic, recent):
             last_reason = f"mavzu takrorlandi: {idea.topic}"
             extra = f"\nYour previous idea '{idea.topic}' was too similar to a recent topic."
             continue
         brief = PostBrief(
-            topic=f"{idea.topic} — {idea.angle}"[:500], audience=cfg.audience or None,
+            topic=f"{idea.topic} — {idea.angle}"[:500] + (f" (account: {niche[:200]})"
+                                                          if fixed is not None else ""),
+            audience=cfg.audience or None,
             goal=idea.goal[:300], language=cfg.language, format=fmt,
             brand_voice=cfg.brand_voice or None, banned_topics=cfg.banned_topics,
             cta_hint=cfg.cta or None)
@@ -499,7 +504,8 @@ async def render_media(c: Candidate, *, username: str) -> tuple[bytes, str, str,
 
 
 async def queue_candidate(db: AsyncSession, settings: Settings, account: InstagramAccount,
-                          c: Candidate, when: datetime, storage: Any = None) -> ScheduledPost:
+                          c: Candidate, when: datetime, storage: Any = None,
+                          item: ContentItem | None = None) -> ScheduledPost:
     from app.services.instagram_service import _storage
 
     data, mime, kind, meta = await render_media(c, username=account.username)
@@ -512,15 +518,16 @@ async def queue_candidate(db: AsyncSession, settings: Settings, account: Instagr
     if c.format == "story":
         caption = None  # type: ignore[assignment]
     d = c.post.draft
-    item = ContentItem(
-        instagram_account_id=account.id, format=c.format, subtype="autopilot",
-        topic=c.idea.topic[:500], goal=c.idea.goal, language=c.brief.language,
-        status="scheduled", qc_score=c.score, auto_publish_allowed=True, planned_publish_at=when,
-        qc_report={"hook_key": c.post.selected_hook_key, "hook_score": c.post.top_hooks[0]["score"]
+    if item is None:
+        item = ContentItem(instagram_account_id=account.id, format=c.format,
+                           subtype="autopilot", topic=c.idea.topic[:500], goal=c.idea.goal)
+        db.add(item)
+    item.language, item.status, item.qc_score = c.brief.language, "scheduled", c.score
+    item.auto_publish_allowed, item.planned_publish_at = True, when
+    item.qc_report = {"hook_key": c.post.selected_hook_key, "hook_score": c.post.top_hooks[0]["score"]
                    if c.post.top_hooks else None, "review_score": c.review.score,
                    "review_problems": c.review.problems, "issues": c.issues,
-                   "angle": c.idea.angle, "provider": c.post.provider, "model": c.post.model})
-    db.add(item)
+                   "angle": c.idea.angle, "provider": c.post.provider, "model": c.post.model}
     await db.flush()
     variant = ContentVariant(
         content_item_id=item.id, version=1, caption=caption, hashtags=hashtags, cta=d.cta,
@@ -548,7 +555,8 @@ async def queue_candidate(db: AsyncSession, settings: Settings, account: Instagr
     db.add(ActivityLog(
         actor_type="agent", actor_id="autopilot", action="autopilot_created",
         entity_type="scheduled_post", entity_id=str(sp.id), level="info",
-        message=(f"Avtopilot {FORMAT_UZ[c.format]} tayyorladi: «{c.idea.topic[:120]}» — "
+        message=(f"{'Reja bo' + chr(39) + 'yicha' if item.subtype == 'plan' else 'Avtopilot'} "
+                 f"{FORMAT_UZ[c.format]} tayyorladi: «{c.idea.topic[:120]}» — "
                  f"sifat {c.score}/100, {local:%d.%m %H:%M} da joylanadi"),
         data={"format": c.format, "score": c.score, "hook": c.post.selected_hook_key}))
     await db.commit()
@@ -584,6 +592,90 @@ async def _niche(db: AsyncSession, settings: Settings, cfg: AutopilotConfig,
     return text
 
 
+PLAN_MISSED_AFTER = timedelta(hours=2)
+PLAN_MAX_ATTEMPTS = 3
+FORMAT_LABEL_DEFAULT = {"image_post": "Foydali", "reel": "Reels", "story": "Yangi"}
+
+
+async def _has_plan_today(db: AsyncSession, cfg: AutopilotConfig, account_id: uuid.UUID,
+                          now: datetime) -> bool:
+    start, end = _local_day_bounds(cfg, now)
+    n = (await db.execute(select(func.count()).select_from(ContentItem).where(
+        ContentItem.instagram_account_id == account_id, ContentItem.subtype == "plan",
+        ContentItem.status != "cancelled", ContentItem.planned_publish_at >= start,
+        ContentItem.planned_publish_at < end))).scalar_one()
+    return bool(n)
+
+
+async def _plan_task(db: AsyncSession, settings: Settings, cfg: AutopilotConfig,
+                     account: InstagramAccount, redis: Any, llm: LLMProvider | None,
+                     now: datetime, storage: Any) -> str:
+    """Prepare the next due task of the owner's plan. Returns created / none / stop."""
+    item = (await db.execute(
+        select(ContentItem).where(ContentItem.instagram_account_id == account.id,
+                                  ContentItem.subtype == "plan",
+                                  ContentItem.status == "pending",
+                                  ContentItem.planned_publish_at <= now + PREPARE_AHEAD)
+        .order_by(ContentItem.planned_publish_at).limit(1))).scalar_one_or_none()
+    if item is None or item.planned_publish_at is None:
+        return "none"
+    if item.planned_publish_at < now - PLAN_MISSED_AFTER:
+        item.status = "failed"
+        item.qc_report = {**(item.qc_report or {}), "error": "vaqti o'tib ketdi"}
+        await db.commit()
+        await _log(db, "plan_task_missed",
+                   f"Reja vazifasi o'tkazib yuborildi (vaqti o'tib ketgan): {item.topic[:120]}",
+                   level="warning", entity_id=str(item.id))
+        return "none"
+    if item.format == "reel" and mr.ffmpeg_path() is None:
+        item.status = "failed"
+        item.qc_report = {**(item.qc_report or {}), "error": "FFmpeg yo'q"}
+        await db.commit()
+        await _log(db, "autopilot_reels_unavailable",
+                   "Serverda FFmpeg yo'q — rejadagi Reels tayyorlanmadi", level="error")
+        return "none"
+    try:
+        if llm is None:
+            from app.integrations.llm.registry import get_llm
+
+            llm = get_llm(settings)
+    except ProviderNotConnected as exc:
+        await record_failure(db, exc.message, code=exc.code, pause=timedelta(hours=1))
+        return "stop"
+    niche = await _niche(db, settings, cfg, account, redis) or item.topic
+    fixed = IdeaOut(topic=item.topic[:300], angle=(item.goal or item.topic)[:500],
+                    goal="engagement", label=FORMAT_LABEL_DEFAULT[item.format])
+    when = max(item.planned_publish_at, now + timedelta(minutes=3))
+    try:
+        cand = await make_candidate(
+            llm, settings, cfg, niche=niche, fmt=item.format,  # type: ignore[arg-type]
+            recent=await recent_topics(db, account.id), perf="",
+            today=now.astimezone(ZoneInfo(cfg.tz)).date(), fixed=fixed)
+        await db.refresh(item)
+        if item.status != "pending":  # cancelled by the owner while the AI was writing
+            return "none"
+        await queue_candidate(db, settings, account, cand, when, storage=storage, item=item)
+    except Exception as exc:
+        if not isinstance(exc, AppError):
+            log.exception("plan task crashed")
+        await db.rollback()
+        item = await db.get(ContentItem, item.id)  # type: ignore[assignment]
+        attempts = int((item.qc_report or {}).get("attempts", 0)) + 1
+        item.qc_report = {**(item.qc_report or {}), "attempts": attempts,
+                          "error": getattr(exc, "message", type(exc).__name__)[:300]}
+        if attempts >= PLAN_MAX_ATTEMPTS:
+            item.status = "failed"
+        await db.commit()
+        await record_failure(db, f"Rejadagi {FORMAT_UZ.get(item.format, 'post')} tayyorlanmadi "
+                                 f"({attempts}/{PLAN_MAX_ATTEMPTS}) — "
+                                 f"{getattr(exc, 'message', type(exc).__name__)}",
+                             code=getattr(exc, "code", "PLAN_FAILED"),
+                             pause=timedelta(minutes=5))
+        return "stop"
+    await record_success(db)
+    return "created"
+
+
 async def run_cycle(base: Settings | None = None, *, maker: Any = None, redis: Any = None,
                     llm: LLMProvider | None = None, force: bool = False,
                     storage: Any = None) -> CycleResult:
@@ -603,9 +695,6 @@ async def run_cycle(base: Settings | None = None, *, maker: Any = None, redis: A
                         log.exception("insights collection failed")
                         await db.rollback()
                 cfg = config_from(settings)
-                if not cfg.enabled:
-                    result.skipped = "disabled"
-                    return result
                 await _cycle(db, settings, cfg, redis, llm, force, storage, result)
     except LockNotAcquired:
         result.skipped = "busy"
@@ -618,10 +707,6 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
                  llm: LLMProvider | None, force: bool, storage: Any, result: CycleResult) -> None:
     now = now_utc()
     state = await load_state(db)
-    paused = _dt(state.get("paused_until"))
-    if paused and paused > now and not force:
-        result.skipped = "paused"
-        return
     if await publish_failures_24h(db, state, now) >= PUBLISH_FAILS_TO_STOP:
         result.skipped = "publish_failures"
         if await redis.set("autopilot:warn:publish", "1", nx=True, ex=6 * 3600):
@@ -636,6 +721,21 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
     if not accounts:
         result.skipped = "no_account"
         return
+    # 1) tasks the owner ordered (commands / plans) run even when the autopilot is off
+    for account in accounts:
+        status = await _plan_task(db, settings, cfg, account, redis, llm, now, storage)
+        if status == "created":
+            result.created += 1
+            return
+        if status == "stop":
+            return
+    if not cfg.enabled:
+        result.skipped = "disabled"
+        return
+    paused = _dt(state.get("paused_until"))
+    if paused and paused > now and not force:
+        result.skipped = "paused"
+        return
     if cfg.caps["reel"] and mr.ffmpeg_path() is None:
         # no FFmpeg on this server: plan without Reels so posts and Stories still go out
         cfg = dataclasses.replace(cfg, caps={**cfg.caps, "reel": 0})
@@ -644,6 +744,9 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
                        "Serverda FFmpeg yo'q — Reels o'tkazib yuboriladi", level="warning")
     for account in accounts:
         if await pending_item(db, account.id) is not None:
+            continue
+        if await _has_plan_today(db, cfg, account.id, now):
+            result.skipped = result.skipped or "plan_day"  # the owner's plan rules this day
             continue
         slot = plan_next(cfg, now, done_today=await done_today(db, cfg, account.id, now),
                          last_feed_at=await _last_at(db, cfg, account.id, FEED_FORMATS, now),
