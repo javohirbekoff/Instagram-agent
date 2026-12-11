@@ -52,6 +52,9 @@ class PostDraft(BaseModel):
     cta: str = Field(min_length=2, max_length=300)
     alt_text: str | None = Field(default=None, max_length=1000)
     image_prompt: str | None = Field(default=None, max_length=2000)
+    # Short takeaways shown on the designed image / Reels scenes / Story (optional for old clients)
+    key_points: list[Annotated[str, Field(min_length=3, max_length=160)]] = Field(
+        default_factory=list, max_length=6)
 
 
 class QCIssue(BaseModel):
@@ -110,7 +113,10 @@ def post_prompt(b: PostBrief, hook: HookEvaluation) -> str:
         f"{_brief_block(b)}\n\nSELECTED HOOK ({hook.hook_key}): {hook.hook_text}\n\n"
         "Write the Instagram post. The caption must start with the hook line, be scannable "
         "(short paragraphs), end with the CTA, and stay under 2200 characters. Give 5-15 relevant "
-        "hashtags (each starting with #, no spaces). Give alt_text describing the intended image and "
+        "hashtags (each starting with #, no spaces) and do NOT repeat them inside the caption. "
+        "Give 3-4 key_points: the post's main takeaways as very short standalone lines (max 90 "
+        "characters each, same language, no hashtags, no emojis) — they are printed on the image "
+        "/ video scenes. Give alt_text describing the intended image and "
         "an image_prompt for an image generator (English). "
         f"CTA hint: {b.cta_hint or 'choose one fitting the goal'}."
     )

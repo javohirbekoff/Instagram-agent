@@ -280,3 +280,15 @@ td a { text-decoration: none; font-weight: 500; } td a:hover { text-decoration: 
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
 .seg label:has(input:checked) { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); }
+
+/* ---------- autopilot ---------- */
+.ap-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.ap-mode { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 500; }
+.ap-mode .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.ap-mode.on .dot { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 20%, transparent); }
+.ap-mode.paused .dot, .ap-mode.waiting .dot { background: var(--warn, #d97706); }
+.ap-mode.stopped .dot { background: var(--bad); }
+.ap-lines { margin: 10px 0 0; padding: 0; list-style: none; color: var(--text-2); font-size: 13px; display: grid; gap: 4px; }
+.ap-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; }
+.ap-bar i { display: block; height: 100%; background: var(--accent); }
+.fmt { font: 500 11px var(--mono); border-radius: 4px; padding: 1px 6px; background: var(--accent-bg); color: var(--accent); white-space: nowrap; }

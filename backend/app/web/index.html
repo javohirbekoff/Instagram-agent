@@ -20,6 +20,7 @@
     <nav id="nav">
       <div class="nav-group">
         <button data-view="overview"><svg viewBox="0 0 24 24"><path d="M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z"/></svg><span>Boshqaruv</span></button>
+        <button data-view="autopilot"><svg viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg><span>Avtopilot</span><em id="navAuto"></em></button>
         <button data-view="agent"><svg viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Agent</span></button>
         <button data-view="posts"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Postlar</span><em id="navCountPosts"></em></button>
       </div>
@@ -145,6 +146,34 @@
                 <figcaption class="ig-cap" id="pvCap">Caption shu yerda ko'rinadi.</figcaption>
               </figure>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AUTOPILOT -->
+      <section id="view-autopilot" class="view">
+        <div class="box">
+          <div class="box-head">
+            <h2>Holat</h2>
+            <div class="ap-acts">
+              <button id="apResume" class="btn sm hidden" type="button" data-admin>Davom ettirish</button>
+              <button id="apRunNow" class="btn sm" type="button" data-admin>Hozir yaratish</button>
+              <button id="apToggle" class="btn primary sm" type="button" data-admin>…</button>
+            </div>
+          </div>
+          <div id="apState"></div>
+        </div>
+        <div class="stats" id="apToday"></div>
+        <div class="split">
+          <div class="box">
+            <div class="box-head"><h2>Natijalar · 30 kun</h2><span class="muted">Instagram statistikasi</span></div>
+            <div id="apPerf" class="flush"></div>
+          </div>
+          <div class="box" data-admin>
+            <div class="box-head"><h2>Sozlamalar</h2></div>
+            <div id="apForm" class="keys"></div>
+            <div class="actions"><button id="apSave" class="btn primary" type="button">Saqlash</button></div>
+            <div id="apMsg"></div>
           </div>
         </div>
       </section>

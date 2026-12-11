@@ -67,8 +67,38 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("s3_secret_access_key", "Secret Access Key", True, "storage"),
     FieldSpec("s3_public_base_url", "Public URL", False, "storage", r"^https://[^\s]{5,500}$",
               help="R2: bucket → Settings → Public access (r2.dev yoki o'z domeningiz)"),
+    # ---- Autopilot (Avtopilot sahifasi) ----
+    FieldSpec("autopilot_enabled", "Avtopilot", False, "autopilot", choices=("on", "off"),
+              help="on = agent o'zi post, Reels va Story yaratib, joylab, natijani tahlil qiladi"),
+    FieldSpec("autopilot_niche", "Akkaunt mavzusi (nisha)", False, "autopilot", r"^[^<>]{3,500}$",
+              help="Masalan: ingliz tili kurslari Toshkentda. Bo'sh bo'lsa Instagram bio olinadi"),
+    FieldSpec("autopilot_audience", "Auditoriya", False, "autopilot", r"^[^<>]{3,500}$",
+              help="Masalan: 16–25 yoshli talabalar, IELTS ga tayyorlanayotganlar"),
+    FieldSpec("autopilot_language", "Kontent tili", False, "autopilot", choices=("uz", "ru", "en")),
+    FieldSpec("autopilot_brand_voice", "Uslub (brand voice)", False, "autopilot",
+              r"^[^<>]{3,1000}$", help="Masalan: do'stona, qisqa, foydali, hazil bilan"),
+    FieldSpec("autopilot_banned_topics", "Taqiqlangan mavzular", False, "autopilot",
+              r"^[^<>]{2,1000}$", help="Vergul bilan: siyosat, din, raqobatchilar"),
+    FieldSpec("autopilot_cta", "Chaqiriq (CTA)", False, "autopilot", r"^[^<>]{2,300}$",
+              help="Masalan: Kursga yozilish uchun Direct'ga yozing"),
+    FieldSpec("autopilot_posts_per_day", "Kuniga postlar", False, "autopilot", r"^[0-3]$",
+              help="0–3 (xavfsiz chegara)"),
+    FieldSpec("autopilot_reels_per_day", "Kuniga Reels", False, "autopilot", r"^[0-2]$",
+              help="0–2 (xavfsiz chegara)"),
+    FieldSpec("autopilot_stories_per_day", "Kuniga Story", False, "autopilot", r"^[0-5]$",
+              help="0–5 (xavfsiz chegara)"),
+    FieldSpec("autopilot_window", "Joylash vaqti (Toshkent)", False, "autopilot",
+              r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$",
+              help="Masalan 09:00-21:00 — tunda joylanmaydi"),
+    FieldSpec("autopilot_min_gap_minutes", "Postlar orasidagi minimal vaqt (daqiqa)", False,
+              "autopilot", r"^\d{2,4}$", help="60–1440. Feed post va Reels orasida"),
+    FieldSpec("autopilot_min_quality", "Sifat chegarasi (40–95)", False, "autopilot",
+              r"^\d{2}$", help="Bundan past baho olgan kontent joylanmaydi"),
 )
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
+_INT_RANGES = {"autopilot_posts_per_day": (0, 3), "autopilot_reels_per_day": (0, 2),
+               "autopilot_stories_per_day": (0, 5), "autopilot_min_gap_minutes": (60, 1440),
+               "autopilot_min_quality": (40, 95)}
 _PREFIX = "rt."
 
 
@@ -87,6 +117,15 @@ def validate_value(spec: FieldSpec, value: str) -> str:
         raise ValidationFailed(f"{spec.label}: must be one of {', '.join(spec.choices)}")
     if spec.pattern and not re.fullmatch(spec.pattern, value):
         raise ValidationFailed(f"{spec.label}: invalid format")
+    if spec.key in _INT_RANGES:
+        lo, hi = _INT_RANGES[spec.key]
+        if not lo <= int(value) <= hi:
+            raise ValidationFailed(f"{spec.label}: {lo}–{hi} oralig'ida bo'lishi kerak")
+        value = str(int(value))
+    if spec.key == "autopilot_window":
+        start, end = value.split("-")
+        if start >= end:
+            raise ValidationFailed(f"{spec.label}: boshlanish tugashdan oldin bo'lishi kerak")
     if spec.key == "google_admin_emails":
         try:
             emails = parse_email_list(value)
@@ -122,6 +161,13 @@ async def load_overrides(db: AsyncSession, base: Settings) -> dict[str, str]:
 def apply_overrides(base: Settings, overrides: dict[str, str]) -> Settings:
     update: dict[str, Any] = {}
     for key, value in overrides.items():
+        if key in _INT_RANGES:  # model_copy does not validate: convert + clamp ourselves
+            lo, hi = _INT_RANGES[key]
+            try:
+                update[key] = min(max(int(value), lo), hi)
+            except ValueError:
+                continue
+            continue
         update[key] = SecretStr(value) if FIELDS_BY_KEY[key].secret else value
     return base.model_copy(update=update)
 
@@ -171,7 +217,10 @@ def describe(base: Settings, overrides: dict[str, str]) -> list[dict[str, Any]]:
         if f.key in ("llm_provider", "claude_code_enabled") and env_val in ("auto", "off") \
                 and f.key not in overrides:
             env_val = ""
-        source = "site" if f.key in overrides else ("env" if env_val else None)
+        is_default = f.key not in overrides and f.group == "autopilot" \
+            and env_val == str(Settings.model_fields[f.key].default)
+        source = "site" if f.key in overrides else (
+            "default" if is_default else ("env" if env_val else None))
         current = overrides.get(f.key, env_val)
         out.append({
             "key": f.key, "label": f.label, "group": f.group, "secret": f.secret,
