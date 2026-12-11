@@ -950,6 +950,7 @@ async def _ai_status(db: AsyncSession, settings: Settings, acc: InstagramAccount
     return {"on": str(settings.ai_media) == "on",
             "image_provider": media_ai.image_provider(settings),
             "video_ready": media_ai.video_ready(settings),
+            "video_provider": media_ai.video_provider(settings),
             "images": {"done": used.get("generated_image", 0),
                        "cap": int(settings.ai_images_per_day)},
             "videos": {"done": used.get("generated_video", 0),

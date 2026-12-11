@@ -84,6 +84,29 @@ async def test_ai_failure_falls_back_to_design_and_budget_is_respected(  # type:
     assert prompts == []
 
 
+async def test_claude_draws_the_photo_without_any_api_key(  # type: ignore[no-untyped-def]
+        app_client, migrated_db, monkeypatch) -> None:
+    client, google = app_client
+    h, *_ = await _ready(client, google, monkeypatch)
+    r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "autopilot_reels_per_day": "0", "autopilot_stories_per_day": "0"}})
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(media_ai, "claude_ready", lambda s: True)
+    briefs: list[str] = []
+
+    async def art(settings, prompt, *, size, llm=None):  # type: ignore[no-untyped-def]
+        briefs.append(prompt)
+        return media_ai.Generated(_png(), "image/png", "claude", "claude-sub")
+
+    monkeypatch.setattr(media_ai, "claude_art", art)
+    assert (await _cycle(migrated_db, RoutedLLM())).created == 1
+    asset = (await _rows(migrated_db, select(MediaAsset)))[0]
+    assert asset.source == "generated_image" and asset.provider == "claude:claude-sub"
+    assert briefs and "Shaxsiy rivojlanish" in briefs[0]
+    st = (await client.get("/api/v1/autopilot/status")).json()["ai_media"]
+    assert st["image_provider"] == "claude" and st["images"]["done"] == 1
+
+
 class AnalysisLLM(RoutedLLM):
     async def complete_json(self, *, system: str, user: str, max_tokens: int) -> LLMResult:
         if '"title": "PostAnalysis"' in system:

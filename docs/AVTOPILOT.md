@@ -90,6 +90,7 @@ Kerakli Meta ruxsatlari: izohlar uchun `instagram_manage_comments` (yoki `instag
 
 Agent post, Story va Reels uchun rasm va videoni AI bilan o'zi yaratadi:
 
+- **API kalitsiz (Claude obunasi)**: hech qanday kalit kiritmasangiz ham, ulangan Claude (Pro/Max obuna) rasmni o'zi chizadi. Claude vektor illyustratsiya (SVG) chizadi, agent uni 1080 px rasmga aylantiradi. Reels uchun Claude 3 ta sahna chizadi, agent ularni harakatli (sekin yaqinlashish, o'tishlar) videoga yig'adi. Bu fotosurat emas, chiroyli zamonaviy illyustratsiya uslubi. Sozlamada «Rasm va video kim yaratadi» = `claude` qilib faqat shu yo'lni tanlash mumkin.
 - **Rasm** (post va Story): OpenAI (`gpt-image-…`) yoki Gemini (Nano Banana, `gemini-…-image`). Kalitni **API kalitlar** sahifasida kiriting — qaysi kalit bo'lsa, o'shani ishlatadi.
 - **Video** (Reels): Gemini (`gemini-omni-…` yoki `veo-…`), 9:16 vertikal klip. Agent videoni Instagram talabiga moslaydi (1080×1920, 30 fps) va boshida hook matnini chiroyli qilib qo'yadi.
 - Rasm ichiga matnni AI yozmaydi (AI o'zbekcha matnda xato qiladi): agent rasmni AI'dan oladi, matnni o'zi aniq va chiroyli qilib ustiga qo'yadi.

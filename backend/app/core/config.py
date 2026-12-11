@@ -126,8 +126,9 @@ class Settings(BaseSettings):
     replies_interval_seconds: int = Field(default=120, ge=30, le=3600)
 
     # ---- AI media: the agent generates photos and video clips itself (integrations/media_ai) ----
-    ai_media: Literal["off", "on"] = "on"  # on = use AI images/video when a key is set
-    ai_image_provider: Literal["auto", "openai", "gemini"] = "auto"
+    ai_media: Literal["off", "on"] = "on"  # on = the agent makes its own pictures/clips
+    # claude = the Claude subscription draws SVG illustrations (no API key); openai/gemini = paid
+    ai_image_provider: Literal["auto", "claude", "openai", "gemini"] = "auto"
     ai_image_model_openai: str = "gpt-image-1.5"
     ai_image_model_gemini: str = "gemini-3.1-flash-image"
     ai_video_model: str = "gemini-omni-1.1-flash"

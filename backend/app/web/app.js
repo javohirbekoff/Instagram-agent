@@ -640,9 +640,10 @@
     if (!st.reels_ready) lines.push("Serverda FFmpeg yo'q — Reels yaratilmaydi.");
     const ai = st.ai_media;
     if (ai) {
+      const WHO_MAKES = { claude: "Claude chizadi", openai: "OpenAI", gemini: "Gemini" };
       if (!ai.on) lines.push("AI rasm va video o'chirilgan — postlar chiroyli matnli dizaynda chiqadi.");
-      else if (!ai.image_provider && !ai.video_ready) lines.push("AI rasm/video uchun API kalitlar sahifasida OpenAI yoki Gemini kalitini kiriting — hozircha matnli dizayn ishlatilmoqda.");
-      else lines.push(`AI media: rasm ${ai.image_provider ? `${ai.images.done}/${ai.images.cap} (${ai.image_provider})` : "kalit yo'q"} · video ${ai.video_ready ? `${ai.videos.done}/${ai.videos.cap}` : "Gemini kaliti kerak"} — bugun.`);
+      else if (!ai.image_provider && !ai.video_ready) lines.push("Rasm va video uchun AI ulanmagan (Claude obunasi yoki kalit) — hozircha matnli dizayn ishlatilmoqda.");
+      else lines.push(`Rasm: ${ai.image_provider ? `${WHO_MAKES[ai.image_provider] || ai.image_provider}, bugun ${ai.images.done}/${ai.images.cap}` : "—"} · Reels video: ${ai.video_provider ? `${WHO_MAKES[ai.video_provider] || ai.video_provider}, bugun ${ai.videos.done}/${ai.videos.cap}` : "matnli video"}.`);
       if (ai.last_error) lines.push("Oxirgi AI media xatosi (dizayn ishlatildi): " + ai.last_error);
     }
     $("apState").replaceChildren(
@@ -1075,7 +1076,7 @@
   }
 
   // ---------- keys ----------
-  const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", media: "AI rasm va video — agent rasm va Reels videolarini o'zi yaratadi (yuqoridagi OpenAI yoki Gemini kaliti ishlatiladi)", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
+  const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", media: "Rasm va video — agent o'zi yaratadi. Kalitsiz: Claude obunangiz illyustratsiya chizadi. Ixtiyoriy: OpenAI/Gemini kaliti bilan fotosuratga o'xshash rasm va video", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
   loaders.keys = async () => {
     try {
       const data = await api("/api/v1/settings/keys");

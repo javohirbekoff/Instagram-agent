@@ -96,10 +96,12 @@ FIELDS: tuple[FieldSpec, ...] = (
               r"^\d{2}$", help="Bundan past baho olgan kontent joylanmaydi"),
     # ---- AI media (API kalitlar → AI rasm va video) ----
     FieldSpec("ai_media", "AI rasm va video", False, "media", choices=("on", "off"),
-              help="on = agent rasm va videoni AI bilan o'zi yaratadi (OpenAI yoki Gemini kaliti "
-                   "kerak). Kalit bo'lmasa yoki xato bo'lsa, chiroyli matnli dizayn ishlatiladi"),
-    FieldSpec("ai_image_provider", "Rasm xizmati", False, "media",
-              choices=("auto", "openai", "gemini"), help="auto = qaysi kalit kiritilgan bo'lsa"),
+              help="on = agent rasm va videoni o'zi yaratadi. Kalit kerak emas: Claude obunangiz "
+                   "illyustratsiya chizadi. Xato bo'lsa, matnli dizayn ishlatiladi"),
+    FieldSpec("ai_image_provider", "Rasm va video kim yaratadi", False, "media",
+              choices=("auto", "claude", "openai", "gemini"),
+              help="claude = obunangiz chizadi (API kalitsiz, illyustratsiya). openai/gemini = "
+                   "pullik API, fotosuratga o'xshash. auto = kalit bo'lsa API, bo'lmasa Claude"),
     FieldSpec("ai_image_model_openai", "OpenAI rasm modeli", False, "media", r"^[\w.\-:/]{2,100}$",
               help="developers.openai.com → Models → Image"),
     FieldSpec("ai_image_model_gemini", "Gemini rasm modeli", False, "media", r"^[\w.\-:/]{2,100}$",

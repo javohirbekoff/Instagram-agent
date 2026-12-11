@@ -499,6 +499,41 @@ async def render_clip_reel(clip: bytes, card: CardText, *, seed: str,
     return RenderedVideo(data=data, width=1080, height=1920, duration_ms=duration)
 
 
+async def render_slideshow(frames: list[bytes], *, seconds: float = 3.2,
+                           time_limit: float = 240) -> bytes:
+    """Still 1080x1920 images -> a moving clip: slow Ken Burns zoom on each, soft fades.
+    The result goes through ``render_clip_reel`` for the hook overlay and audio."""
+    exe = ffmpeg_path()
+    if exe is None:
+        raise RenderError("Serverda FFmpeg o'rnatilmagan — Reels yaratib bo'lmaydi")
+    if not 2 <= len(frames) <= 6:
+        raise RenderError("Video uchun 2–6 sahna kerak")
+    n_frames = round(seconds * 30)
+    with tempfile.TemporaryDirectory(prefix="slides-") as tmp:
+        args: list[str] = [exe, "-hide_banner", "-loglevel", "error", "-y"]
+        for i, png in enumerate(frames):
+            path = Path(tmp) / f"f{i}.png"
+            path.write_bytes(png)
+            args += ["-i", str(path)]  # one still frame: zoompan makes the motion frames
+        chains = []
+        for i in range(len(frames)):
+            zoom_in = i % 2 == 0  # alternate zoom in / out for rhythm
+            z = "min(1+0.0009*on,1.09)" if zoom_in else "max(1.09-0.0009*on,1)"
+            chains.append(
+                f"[{i}:v]scale=1188:2112,zoompan=z='{z}':x='iw/2-(iw/zoom/2)':"
+                f"y='ih/2-(ih/zoom/2)':d={n_frames}:s=1080x1920:fps=30,setsar=1,format=yuv420p,"
+                f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(seconds - 0.4, 0):.2f}:d=0.4[v{i}]")
+        concat = "".join(f"[v{i}]" for i in range(len(frames)))
+        graph = ";".join(chains) + f";{concat}concat=n={len(frames)}:v=1:a=0[outv]"
+        out = Path(tmp) / "slides.mp4"
+        args += ["-filter_complex", graph, "-map", "[outv]", "-c:v", "libx264", "-preset",
+                 "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30", str(out)]
+        code, err = await _run_ffmpeg(args, time_limit)
+        if code != 0 or not out.is_file():
+            raise RenderError("FFmpeg xatosi: " + err)
+        return out.read_bytes()
+
+
 __all__ = ["CardText", "RenderError", "RenderedVideo", "ffmpeg_path", "render_clip_reel",
-           "render_feed_image", "render_photo_card", "render_reel", "render_story_image",
+           "render_feed_image", "render_photo_card", "render_reel", "render_slideshow", "render_story_image",
            "scene_durations", "title_overlay"]
