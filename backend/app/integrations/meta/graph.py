@@ -178,6 +178,27 @@ class MetaGraph:
             raise MetaError("Media container yaratilmadi")
         return cid
 
+    async def create_story_container(self, ig_user_id: str, *, image_url: str) -> str:
+        """Image Story (business accounts). Captions are not supported on Stories."""
+        data = await self.post(f"{ig_user_id}/media", image_url=image_url, media_type="STORIES")
+        cid = str(data.get("id", ""))
+        if not cid:
+            raise MetaError("Story container yaratilmadi")
+        return cid
+
+    async def create_reel_container(self, ig_user_id: str, *, video_url: str, caption: str,
+                                    share_to_feed: bool = True,
+                                    thumb_offset_ms: int | None = None) -> str:
+        data = await self.post(
+            f"{ig_user_id}/media", media_type="REELS", video_url=video_url, caption=caption,
+            share_to_feed="true" if share_to_feed else "false",
+            thumb_offset=str(thumb_offset_ms) if thumb_offset_ms is not None else None,
+        )
+        cid = str(data.get("id", ""))
+        if not cid:
+            raise MetaError("Reels container yaratilmadi")
+        return cid
+
     async def wait_container_ready(self, container_id: str, *, attempts: int = 20,
                                    delay: float = 3.0) -> None:
         for _ in range(attempts):
@@ -200,6 +221,52 @@ class MetaGraph:
     async def container_status(self, container_id: str) -> str | None:
         data = await self.get(container_id, fields="status_code")
         return data.get("status_code")
+
+    # ---------- analytics ----------
+    async def media_insights(self, media_id: str, metrics: list[str]) -> dict[str, float]:
+        """Lifetime insights of one media. Metrics Meta rejects for this media type are skipped
+        (asked one by one after a combined request fails); values are never estimated."""
+
+        def parse(payload: dict[str, Any]) -> dict[str, float]:
+            out: dict[str, float] = {}
+            for row in payload.get("data", []):
+                name = row.get("name")
+                value = (row.get("total_value") or {}).get("value")
+                if value is None and row.get("values"):
+                    value = (row["values"][0] or {}).get("value")
+                if name and isinstance(value, int | float):
+                    out[str(name)] = float(value)
+            return out
+
+        try:
+            return parse(await self.get(f"{media_id}/insights", metric=",".join(metrics)))
+        except MetaTokenInvalid:
+            raise
+        except MetaError as exc:
+            if exc.retryable:
+                raise
+        out: dict[str, float] = {}
+        for metric in metrics:
+            try:
+                out.update(parse(await self.get(f"{media_id}/insights", metric=metric)))
+            except MetaTokenInvalid:
+                raise
+            except MetaError as exc:
+                if exc.retryable:
+                    raise
+        return out
+
+    async def media_counts(self, media_id: str) -> dict[str, float]:
+        data = await self.get(media_id, fields="like_count,comments_count")
+        return {k: float(data[k]) for k in ("like_count", "comments_count")
+                if isinstance(data.get(k), int | float)}
+
+    async def biography(self, ig_user_id: str) -> str:
+        try:
+            data = await self.get(ig_user_id, fields="biography,name")
+        except MetaError:
+            return ""
+        return " ".join(str(data.get(k) or "") for k in ("name", "biography")).strip()
 
     async def permalink(self, media_id: str) -> str | None:
         try:

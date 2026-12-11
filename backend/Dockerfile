@@ -8,6 +8,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# FFmpeg renders the autopilot's Reels videos; Inter/DejaVu fonts render the post/Story designs
+# (both cover Uzbek Latin and Cyrillic).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+    && (apt-get install -y --no-install-recommends fonts-inter || true) \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml ./
 COPY app ./app
 RUN pip install .

@@ -48,15 +48,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     log.info("API starting")
     settings = get_settings()
     stop = asyncio.Event()
-    task: asyncio.Task[None] | None = None
+    tasks: list[asyncio.Task[None]] = []
     if settings.scheduler_enabled and settings.app_env != "test":
+        from app.services.autopilot import autopilot_loop
         from app.services.scheduler import scheduler_loop
 
-        task = asyncio.create_task(scheduler_loop(stop), name="scheduler")
+        tasks.append(asyncio.create_task(scheduler_loop(stop), name="scheduler"))
+        # The autopilot has its own loop: writing content can take minutes and must never
+        # delay publishing posts that are already due.
+        tasks.append(asyncio.create_task(autopilot_loop(stop), name="autopilot"))
     yield
     log.info("API shutting down: closing pools")
-    if task is not None:
-        stop.set()
+    stop.set()
+    for task in tasks:
         with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=30)
     await get_redis().aclose()

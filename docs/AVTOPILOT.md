@@ -1,0 +1,54 @@
+# Avtopilot — agent o'zi ishlaydi
+
+Avtopilot yoqilganda agent sizning tasdig'ingizsiz quyidagilarni bajaradi:
+
+1. **Tahlil** — har soatda joylangan post, Reels va Story'larning haqiqiy Instagram statistikasini
+   oladi (qamrov, like, izoh, saqlash, ulashish). Story statistikasi 24 soatda yo'qoladi,
+   shuning uchun u tezroq o'qiladi. Hech qanday raqam o'ylab topilmaydi.
+2. **Reja** — bugungi limit va joylash vaqti (masalan 09:00–21:00) ichida keyingi formatni
+   tanlaydi: post → Reels → Story. Feed postlar orasida kamida 3 soat (sozlanadi) bo'ladi;
+   sizning qo'lda qo'ygan postlaringiz ham hisobga olinadi.
+3. **Mavzu** — AI'dan yangi mavzu so'raydi. Promptda so'nggi 40 ta mavzu (takrorlamaslik uchun)
+   va eng yaxshi/eng yomon natija bergan postlar bor — agent nima ishlaganidan o'rganadi.
+4. **Yozish** — 29 ta hook baholanadi, eng yaxshisi bilan caption, hashtag, CTA va 3–4 ta
+   qisqa asosiy fikr yoziladi.
+5. **Sifat nazorati** — avtomatik tekshiruvlar (2200 belgi, 30 hashtag, taqiqlangan mavzular,
+   tasdiqlanmagan raqamlar) + ikkinchi AI "muharrir" bahosi. Umumiy baho chegaradan
+   (standart 70/100) past bo'lsa yoki muharrir rad etsa — joylanmaydi, agent yangi mavzu bilan
+   yana bir marta urinadi. O'xshash mavzular rad etiladi.
+6. **Dizayn** — post uchun 1080×1350 rasm, Story uchun 1080×1920 rasm, Reels uchun
+   1080×1920 MP4 video (4–7 sahna, ~15 soniya) serverning o'zida yaratiladi
+   (Pillow + FFmpeg, pullik API kerak emas).
+7. **Joylash** — kontent "Rejadagi postlar" navbatiga qo'yiladi va vaqti kelganda mavjud
+   rejalashtiruvchi joylaydi (dublikat himoyasi, qayta urinish, Instagram kunlik limiti
+   tekshiruvi bilan). Navbatdagi istalgan postni "Postlar" bo'limida bekor qilish mumkin.
+
+## Xavfsizlik chegaralari
+
+| Chegara | Standart | Eng ko'pi |
+|---|---|---|
+| Kuniga post | 1 | 3 |
+| Kuniga Reels | 1 | 2 |
+| Kuniga Story | 2 | 5 |
+| Feed postlar orasidagi vaqt | 180 daq | — (kamida 60) |
+| Joylash vaqti | 09:00–21:00 | — |
+
+* Bir vaqtda akkauntga faqat bitta avtopilot kontenti navbatda turadi; u joylanish vaqtidan
+  ko'pi bilan 3 soat oldin tayyorlanadi.
+* AI xato bersa: 15 daqiqa → 1 soat → 4 soat → 24 soat kutib qayta uriniladi.
+* 24 soatda 3 ta joylash xatosi bo'lsa avtopilot to'xtaydi va "Davom ettirish" tugmasini
+  kutadi (akkaunt bloklanmasligi uchun).
+* Xato kun limitini "qaytarmaydi": muvaffaqiyatsiz urinish ham bugungi limitga kiradi.
+
+## Boshqarish
+
+Saytdagi **Avtopilot** sahifasi:
+
+* **Yoqish / O'chirish** — darhol kuchga kiradi.
+* **Hozir yaratish** — keyingi kontentni darhol tayyorlaydi (kunlik limit baribir amal qiladi).
+* **Sozlamalar** — mavzu (nisha), auditoriya, til, uslub, CTA, taqiqlangan mavzular,
+  limitlar, joylash vaqti, sifat chegarasi.
+* **Natijalar** — har bir postning qamrovi, like, saqlash va engagement rate (ER).
+
+Statistikani o'qish uchun Instagram tokenida `instagram_manage_insights` ruxsati bo'lishi
+kerak; bo'lmasa faoliyat lentasida ogohlantirish chiqadi va kontent baribir joylanaveradi.

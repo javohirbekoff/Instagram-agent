@@ -84,7 +84,8 @@
   // ---------- views ----------
   const VIEWS = {
     overview: ["Boshqaruv", "Instagram akkaunt va agentning joriy holati."],
-    agent: ["Agent", "Agent 29 ta hookni baholaydi, post yozadi va sifatini tekshiradi. Joylash faqat sizning tasdig'ingiz bilan."],
+    autopilot: ["Avtopilot", "Agent o'zi mavzu tanlaydi, post, Reels va Story yaratadi, sifatini tekshiradi, joylaydi va natijalarni tahlil qiladi."],
+    agent: ["Agent", "Qo'lda post tayyorlash: agent 29 ta hookni baholaydi, post yozadi va sifatini tekshiradi."],
     posts: ["Postlar", "Rejadagi postlar va joylash tarixi. Rejadagi post o'z vaqtida server tomonidan avtomatik joylanadi."],
     accounts: ["Instagram akkauntlar", "Statistika to'g'ridan-to'g'ri Instagram API'dan olinadi."],
     keys: ["API kalitlar", "AI, Meta va rasm saqlash xizmatlari uchun kalitlar."],
@@ -164,6 +165,9 @@
     publish_retry_scheduled: ["warn", "clock"], post_scheduled: ["", "clock"], post_cancelled: ["", "ban"],
     token_refreshed: ["ok", "key"], token_refresh_failed: ["bad", "key"], instagram_connected: ["ok", "link"],
     draft_generated: ["agent", "spark"],
+    autopilot_created: ["agent", "spark"], autopilot_failed: ["warn", "alert"], autopilot_stopped: ["bad", "alert"],
+    autopilot_resumed: ["ok", "check"], autopilot_needs_niche: ["warn", "alert"], autopilot_reels_unavailable: ["warn", "alert"],
+    insights_permission_missing: ["warn", "key"],
   };
   const WHO = { agent: "Agent", system: "Avtomatik", user: "Siz" };
   function ago(iso) {
@@ -338,7 +342,7 @@
       el("tbody", {}, ...rows.map((p) => el("tr", {},
         el("td", { class: "nowrap mono", text: fmtDate(p.created_at) }),
         el("td", { class: "nowrap", text: "@" + p.username }),
-        el("td", { class: "cap" }, p.caption, p.error ? el("div", { class: "err", text: p.error }) : null),
+        el("td", { class: "cap" }, fmtTag(p), p.caption, p.error ? el("div", { class: "err", text: p.error }) : null),
         el("td", { class: "nowrap" }, statusPill(p.status)),
         el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null)))));
   }
@@ -350,7 +354,7 @@
       el("tbody", {}, ...rows.map((p) => el("tr", {},
         el("td", { class: "nowrap mono", text: fmtDate(p.scheduled_at) }),
         el("td", { class: "nowrap", text: "@" + p.username }),
-        el("td", { class: "cap" }, p.caption,
+        el("td", { class: "cap" }, fmtTag(p), p.caption,
           p.error ? el("div", { class: "err", text: p.error + (p.next_attempt_at ? ` — qayta urinish: ${fmtDate(p.next_attempt_at)}` : "") }) : null),
         el("td", { class: "nowrap" }, statusPill(p.status)),
         el("td", { class: "nowrap" }, p.status === "scheduled"
@@ -600,6 +604,112 @@
     });
   });
 
+  // ---------- autopilot ----------
+  const FMT = { image_post: "Post", reel: "Reels", story: "Story", carousel: "Karusel" };
+  function fmtTag(p) {
+    if (!p.format || (p.format === "image_post" && !p.autopilot)) return null;
+    return el("span", {}, el("span", { class: "fmt", text: (FMT[p.format] || p.format) + (p.autopilot ? " · avto" : "") }), " ");
+  }
+  const MODES = {
+    on: ["Ishlayapti", "Agent o'zi kontent yaratib, belgilangan vaqtlarda joylaydi."],
+    off: ["O'chirilgan", "Avtopilot o'chiq. Postlar faqat siz tayyorlaganda joylanadi."],
+    paused: ["Vaqtincha to'xtagan", "Xatodan keyin biroz kutib, o'zi qayta urinadi."],
+    stopped: ["To'xtatildi", "24 soatda 3 ta joylash xatosi. Sababini Postlar bo'limida ko'ring va «Davom ettirish»ni bosing."],
+    waiting: ["Kutmoqda", "AI yoki Instagram akkaunt ulanmagan."],
+  };
+  const AP_KEYS = ["autopilot_niche", "autopilot_audience", "autopilot_language", "autopilot_brand_voice", "autopilot_cta",
+    "autopilot_banned_topics", "autopilot_posts_per_day", "autopilot_reels_per_day", "autopilot_stories_per_day",
+    "autopilot_window", "autopilot_min_gap_minutes", "autopilot_min_quality"];
+  loaders.autopilot = async () => {
+    let st;
+    try { st = await api("/api/v1/autopilot/status"); }
+    catch (e) { show("apState", "error", e.message); return; }
+    state.autopilot = st;
+    const [title, sub] = MODES[st.mode] || [st.mode, ""];
+    const lines = [];
+    if (st.account) lines.push(`Akkaunt: @${st.account} · joylash vaqti ${st.window} (Toshkent) · sifat chegarasi ${st.min_quality}/100`);
+    if (st.next && st.enabled) lines.push(`Keyingi: ${FMT[st.next.format]} — ${fmtDate(st.next.at)}`);
+    else if (st.enabled) lines.push("Bugungi reja bajarildi yoki joylash vaqti tugadi — ertaga davom etadi.");
+    if (st.paused_until) lines.push(`Qayta urinish: ${fmtDate(st.paused_until)}`);
+    if (!st.niche_set) lines.push("Maslahat: pastda akkaunt mavzusini kiriting — aks holda Instagram bio ishlatiladi.");
+    if (!st.reels_ready) lines.push("Serverda FFmpeg yo'q — Reels yaratilmaydi.");
+    $("apState").replaceChildren(
+      el("div", { class: "ap-mode " + st.mode }, el("span", { class: "dot" }), title),
+      el("div", { class: "muted", style: "margin-top:4px", text: sub }),
+      el("ul", { class: "ap-lines" }, ...lines.map((l) => el("li", { text: l }))),
+      st.last_error ? msg("error", `Oxirgi xato (${fmtDate(st.last_error_at)}): ${st.last_error}`) : null);
+    $("navAuto").textContent = st.mode === "on" ? "on" : "";
+    const tg = $("apToggle");
+    tg.textContent = st.enabled ? "O'chirish" : "Yoqish";
+    tg.className = "btn sm " + (st.enabled ? "danger" : "primary");
+    $("apResume").classList.toggle("hidden", !isAdmin() || !(st.mode === "paused" || st.mode === "stopped"));
+    const t = st.today;
+    const cell = (label, k) => {
+      const d = t[k];
+      return el("div", { class: "stat" }, el("div", { class: "l", text: label + " · bugun" }),
+        el("div", { class: "v", text: `${d.done} / ${d.cap}` }),
+        el("div", { class: "ap-bar" }, el("i", { style: `width:${d.cap ? Math.min(100, (d.done / d.cap) * 100) : 0}%` })));
+    };
+    const pf = st.performance.formats || {};
+    const allMeasured = Object.values(pf).reduce((a, f) => a + (f.measured || 0), 0);
+    $("apToday").replaceChildren(cell("Postlar", "image_post"), cell("Reels", "reel"), cell("Story", "story"),
+      kpi("Tahlil qilingan", fmtNum(allMeasured), "So'nggi 30 kun"));
+    renderPerf(st.performance);
+    if (isAdmin()) loadApForm();
+  };
+  function renderPerf(perf) {
+    const box = $("apPerf");
+    if (!perf.posts.length) { box.replaceChildren(empty("Hali natija yo'q", "Post joylangach, 1 soat ichida Instagram statistikasi shu yerda ko'rinadi.")); return; }
+    const n = (v) => (v === null || v === undefined ? "—" : fmtNum(Math.round(v)));
+    box.replaceChildren(el("table", {},
+      el("thead", {}, el("tr", {}, el("th", { text: "Sana" }), el("th", { text: "Mavzu" }), el("th", { text: "Qamrov" }), el("th", { text: "Like" }), el("th", { text: "Saqlash" }), el("th", { text: "ER" }), el("th", { text: "" }))),
+      el("tbody", {}, ...perf.posts.slice(0, 15).map((p) => el("tr", {},
+        el("td", { class: "nowrap mono", text: fmtDate(p.published_at) }),
+        el("td", { class: "cap" }, fmtTag(p) || el("span", { class: "fmt", text: FMT[p.format] || p.format }), " ", p.topic),
+        el("td", { class: "nowrap mono", text: n(p.reach) }),
+        el("td", { class: "nowrap mono", text: n(p.likes) }),
+        el("td", { class: "nowrap mono", text: n(p.saved) }),
+        el("td", { class: "nowrap mono", text: p.engagement_rate === null ? "—" : p.engagement_rate + "%" }),
+        el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
+  }
+  async function loadApForm() {
+    const form = $("apForm");
+    try {
+      const data = await api("/api/v1/settings/keys");
+      form.replaceChildren(...data.fields.filter((f) => AP_KEYS.includes(f.key)).map((f) => {
+        let input;
+        if (f.choices) input = el("select", { "data-ap": f.key, id: "ap-" + f.key }, ...f.choices.map((c) => el("option", { value: c, text: c, selected: f.value === c ? "selected" : null })));
+        else { input = el("input", { "data-ap": f.key, id: "ap-" + f.key, type: "text", autocomplete: "off", placeholder: f.help || "" }); input.value = f.value || ""; }
+        input.dataset.original = f.value || "";
+        return el("div", {}, el("label", { for: "ap-" + f.key, text: f.label }), input, f.help ? el("div", { class: "help", text: f.help }) : null);
+      }));
+    } catch (e) { show("apMsg", "error", e.message); }
+  }
+  $("apSave").addEventListener("click", (ev) => busy(ev.target, "Saqlanmoqda…", async () => {
+    const values = {};
+    document.querySelectorAll("#apForm [data-ap]").forEach((i) => {
+      const v = i.value.trim();
+      if (v !== i.dataset.original) values[i.dataset.ap] = v || null;
+    });
+    if (!Object.keys(values).length) { show("apMsg", "info", "O'zgarish yo'q"); return; }
+    try { await api("/api/v1/settings/keys", { method: "PUT", body: { values } }); show("apMsg", "success", "Saqlandi"); loaders.autopilot(); }
+    catch (e) { show("apMsg", "error", e.message); }
+  }));
+  $("apToggle").addEventListener("click", (ev) => busy(ev.target, "…", async () => {
+    const on = state.autopilot && state.autopilot.enabled;
+    if (on && !confirm("Avtopilot o'chirilsinmi? Navbatdagi postlar bekor qilinmaydi (Postlar bo'limida bekor qilish mumkin).")) return;
+    try { await api("/api/v1/settings/keys", { method: "PUT", body: { values: { autopilot_enabled: on ? "off" : "on" } } }); toast("success", on ? "Avtopilot o'chirildi" : "Avtopilot yoqildi"); loaders.autopilot(); }
+    catch (e) { toast("error", e.message); }
+  }));
+  $("apRunNow").addEventListener("click", (ev) => busy(ev.target, "Boshlanmoqda…", async () => {
+    try { await api("/api/v1/autopilot/run-now", { method: "POST" }); toast("success", "Agent kontent tayyorlashni boshladi (1–5 daqiqa). Natija faoliyat lentasida va Postlar bo'limida chiqadi."); }
+    catch (e) { toast("error", e.message); }
+  }));
+  $("apResume").addEventListener("click", (ev) => busy(ev.target, "…", async () => {
+    try { await api("/api/v1/autopilot/resume", { method: "POST" }); toast("success", "Avtopilot davom etmoqda"); loaders.autopilot(); }
+    catch (e) { toast("error", e.message); }
+  }));
+
   // ---------- keys ----------
   const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
   loaders.keys = async () => {
@@ -681,6 +791,7 @@
   function commands() {
     const list = [
       ["Boshqaruv", "sahifa", () => openView("overview")],
+      ["Avtopilot", "sahifa", () => openView("autopilot")],
       ["Agent — yangi post", "sahifa", () => { openView("agent"); $("topic").focus(); }],
       ["Postlar va reja", "sahifa", () => openView("posts")],
       ["Instagram akkauntlar", "sahifa", () => openView("accounts")],

@@ -100,6 +100,24 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_interval_seconds: int = Field(default=30, ge=10, le=600)
 
+    # ---- Autopilot: the agent plans, creates, publishes and analyses content by itself ----
+    # Every value can also be changed on the website (Avtopilot page); see services/autopilot.py
+    # for the hard safety limits that clamp whatever is entered.
+    autopilot_enabled: Literal["off", "on"] = "on"
+    autopilot_niche: str = ""  # what the account is about; empty = taken from the IG bio
+    autopilot_audience: str = ""
+    autopilot_language: Literal["uz", "ru", "en"] = "uz"
+    autopilot_brand_voice: str = ""
+    autopilot_banned_topics: str = ""  # comma separated
+    autopilot_cta: str = ""
+    autopilot_posts_per_day: int = Field(default=1, ge=0, le=3)
+    autopilot_reels_per_day: int = Field(default=1, ge=0, le=2)
+    autopilot_stories_per_day: int = Field(default=2, ge=0, le=5)
+    autopilot_window: str = "09:00-21:00"  # local time (TIMEZONE) when publishing is allowed
+    autopilot_min_gap_minutes: int = Field(default=180, ge=60, le=24 * 60)
+    autopilot_min_quality: int = Field(default=70, ge=40, le=95)
+    autopilot_interval_seconds: int = Field(default=60, ge=20, le=3600)
+
     # ---- S3-compatible storage ----
     s3_endpoint_url: str = ""
     s3_bucket: str = ""
