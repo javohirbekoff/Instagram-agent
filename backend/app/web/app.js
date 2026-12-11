@@ -146,62 +146,182 @@
   const statusPill = (s) => { const [k, t] = STATUS[s] || ["warn", s]; return el("span", { class: "status " + k }, el("span", { class: "dot" }), t); };
 
   // ---------- overview ----------
-  function kpi(label, value, hint, cls = "") {
-    return el("div", { class: "stat " + cls }, el("div", { class: "l", text: label }), el("div", { class: "v", text: value }), el("div", { class: "h", text: hint || "" }));
+  const NS = "http://www.w3.org/2000/svg";
+  function svg(tag, attrs = {}, ...kids) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    for (const c of kids) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    return n;
   }
-  loaders.overview = async () => {
-    const [integ, accs, posts] = await Promise.allSettled([loadIntegrations(), loadAccounts(), loadPosts()]);
-    const postsOk = posts.status === "fulfilled";
-    const published = state.posts.filter((p) => p.status === "published").length;
-    const failed = state.posts.filter((p) => p.status === "failed").length;
-    const services = integ.status === "fulfilled" ? integ.value.items.filter((i) => i.connected).length : null;
-    const total = integ.status === "fulfilled" ? integ.value.items.length : null;
-    const hasAcc = accs.status === "fulfilled" && state.accounts.length > 0;
-    const accCard = kpi("Obunachilar", hasAcc ? "…" : "—",
-      hasAcc ? "@" + state.accounts[0].username : "Akkaunt ulanmagan");
-    $("kpis").replaceChildren(
-      accCard,
-      kpi("Joylangan", postsOk ? fmtNum(published) : "—", "Agent orqali, jami"),
-      kpi("Xato bilan tugagan", postsOk ? fmtNum(failed) : "—", failed ? "Sababi Postlar bo'limida" : "Xato yo'q"),
-      kpi("Ulangan xizmatlar", services === null ? "—" : `${services} / ${total}`, "AI, Meta, rasm saqlash"));
-    if (hasAcc) {
-      const a = state.accounts[0];
-      api(`/api/v1/instagram/accounts/${a.id}/info`).then((i) => {
-        accCard.querySelector(".v").textContent = fmtNum(i.followers_count);
-        accCard.querySelector(".h").textContent = `@${a.username} · Instagram'da ${fmtNum(i.media_count)} ta post`;
-      }).catch((e) => { accCard.querySelector(".h").textContent = "Statistika olinmadi: " + e.message; });
-    }
-    renderChart(postsOk);
-    renderIntegrations(integ);
-    renderActivity(posts);
+  const ICONS = {
+    check: "M20 6 9 17l-5-5", x: "M18 6 6 18M6 6l12 12", clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+    key: "M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7z", link: "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
+    spark: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6", ban: "M5 5l14 14M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0", alert: "M12 8v5M12 16.5v.5M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
   };
-  function renderChart(ok) {
+  const icon = (name) => svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));
+  const FEED = {
+    published: ["ok", "check"], publish_failed: ["bad", "x"], publish_interrupted: ["bad", "alert"],
+    publish_retry_scheduled: ["warn", "clock"], post_scheduled: ["", "clock"], post_cancelled: ["", "ban"],
+    token_refreshed: ["ok", "key"], token_refresh_failed: ["bad", "key"], instagram_connected: ["ok", "link"],
+    draft_generated: ["agent", "spark"],
+  };
+  const WHO = { agent: "Agent", system: "Avtomatik", user: "Siz" };
+  function ago(iso) {
+    const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+    if (s < 60) return "hozir";
+    if (s < 3600) return `${Math.floor(s / 60)} daq`;
+    if (s < 86400) return `${Math.floor(s / 3600)} soat`;
+    return `${Math.floor(s / 86400)} kun`;
+  }
+  function until(iso) {
+    const m = Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 60000));
+    if (m < 60) return `${m} daq`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} soat ${m % 60} daq`;
+    return `${Math.floor(h / 24)} kun ${h % 24} soat`;
+  }
+  function kpi(label, value, hint) {
+    return el("div", { class: "stat" }, el("div", { class: "l", text: label }), el("div", { class: "v" }, value), el("div", { class: "h", text: hint || "" }));
+  }
+  const skel = () => el("span", { class: "sk" });
+
+  loaders.overview = async () => {
+    $("kpis").replaceChildren(kpi("Joylangan · 30 kun", skel()), kpi("Rejada", skel()), kpi("Keyingi post", skel()), kpi("Xato bilan tugagan", skel()));
+    const [integ, accs, posts, sched, feed] = await Promise.allSettled([
+      loadIntegrations(), loadAccounts(), loadPosts(), api("/api/v1/instagram/scheduled"), api("/api/v1/activity?limit=12")]);
+    const postsOk = posts.status === "fulfilled";
+    const queue = sched.status === "fulfilled" ? sched.value.items.filter((p) => p.status === "scheduled") : null;
+    const since30 = Date.now() - 30 * 86400000;
+    const pub30 = state.posts.filter((p) => p.status === "published" && new Date(p.created_at).getTime() >= since30).length;
+    const failed = state.posts.filter((p) => p.status === "failed").length;
+    const hasAcc = accs.status === "fulfilled" && state.accounts.length > 0;
+    const next = queue && queue.length ? queue[0] : null;
+
+    $("kpis").replaceChildren(
+      kpi("Joylangan · 30 kun", postsOk ? fmtNum(pub30) : "—", "Agent orqali"),
+      kpi("Rejada", queue ? fmtNum(queue.length) : "—", queue && queue.length ? "Vaqti kelganda avtomatik joylanadi" : "Navbat bo'sh"),
+      kpi("Keyingi post", next ? until(next.scheduled_at) : "—", next ? fmtDate(next.scheduled_at) + " · Toshkent" : "Rejalashtirilmagan"),
+      kpi("Xato bilan tugagan", postsOk ? fmtNum(failed) : "—", failed ? "Sababi Postlar bo'limida" : "Xato yo'q"));
+
+    renderHero(integ, hasAcc);
+    renderChart();
+    renderQueue(queue, sched);
+    renderFeed(feed);
+    renderIntegrations(integ);
+  };
+
+  function renderHero(integ, hasAcc) {
+    const hero = $("hero");
+    const items = integ.status === "fulfilled" ? integ.value.items : [];
+    const conn = (k) => items.some((i) => i.key === k && i.connected);
+    const aiOn = integ.status === "fulfilled" && !!integ.value.active_llm;
+    const steps = [
+      ["Google hisob", "Kirish sozlangan", true, null],
+      ["AI kaliti", aiOn ? "Agent post yoza oladi" : "Claude, ChatGPT yoki Gemini kaliti", aiOn, isAdmin() ? ["API kalitlar", "keys"] : null],
+      ["Instagram akkaunt", hasAcc ? "@" + state.accounts[0].username : "Token yoki Meta login orqali", hasAcc, ["Ulash", "accounts"]],
+      ["Rasm saqlash", conn("storage") ? "Tayyor" : "Server internetga ochiq bo'lishi kerak", conn("storage"), isAdmin() ? ["Batafsil", "keys"] : null],
+    ];
+    const done = steps.filter((s) => s[2]).length;
+    if (done < steps.length) {
+      hero.replaceChildren(el("div", { class: "setup" },
+        el("div", { class: "setup-head" },
+          el("div", {}, el("h2", { text: "Agentni ishga tayyorlash" }), el("p", { text: "Barcha qadamlar bajarilgach, agent post yozib, Instagram'ga joylay oladi." })),
+          el("div", { class: "prog" }, `${done}/${steps.length}`, el("span", { class: "bar" }, el("i", { style: `width:${(done / steps.length) * 100}%` })))),
+        el("ol", { class: "steps" }, ...steps.map(([t, d, ok, act], i) => el("li", { class: ok ? "done" : "" },
+          el("span", { class: "n", text: ok ? "✓" : i + 1 }), el("b", { text: t }), el("span", { text: d }),
+          !ok && act ? el("button", { class: "btn sm", type: "button", "data-goto": act[1], text: act[0] }) : null)))));
+    } else hero.replaceChildren();
+    if (!hasAcc) return;
+    const a = state.accounts[0];
+    const av = el("span", { class: "ig-av" });
+    if (a.profile_picture_url) av.style.backgroundImage = `url("${encodeURI(a.profile_picture_url)}")`;
+    const fF = el("b", {}, skel()), fM = el("b", {}, skel());
+    const banner = el("div", { class: "banner" }, av,
+      el("div", {}, el("h2", { text: "@" + a.username }), el("div", { class: "sub", text: a.name || "Instagram professional akkaunt" }),
+        el("div", { class: "facts" }, el("span", {}, fF, "obunachi"), el("span", {}, fM, "post"))),
+      el("div", { class: "acts" },
+        el("a", { class: "btn", href: `https://www.instagram.com/${encodeURIComponent(a.username)}/`, target: "_blank", rel: "noopener noreferrer", text: "Profilni ochish" }),
+        el("button", { class: "btn primary", type: "button", "data-goto": "agent", text: "Yangi post" })));
+    hero.append(banner);
+    api(`/api/v1/instagram/accounts/${a.id}/info`).then((i) => {
+      fF.textContent = fmtNum(i.followers_count); fM.textContent = fmtNum(i.media_count);
+    }).catch((e) => {
+      fF.textContent = "—"; fM.textContent = "—";
+      banner.querySelector(".sub").textContent = "Statistika olinmadi: " + e.message;
+    });
+  }
+
+  let chartRange = 14;
+  document.querySelectorAll('input[name="range"]').forEach((r) => r.addEventListener("change", () => { chartRange = Number(r.value); renderChart(); }));
+  function renderChart() {
     const box = $("chart");
-    if (!ok) { box.replaceChildren(empty("Ma'lumot olinmadi", "Postlar ro'yxatini yuklab bo'lmadi.")); return; }
     const days = [];
-    const now = Date.now();
-    for (let i = 13; i >= 0; i--) days.push(dayKey(new Date(now - i * 86400000)));
+    for (let i = chartRange - 1; i >= 0; i--) days.push(dayKey(new Date(Date.now() - i * 86400000)));
     const counts = Object.fromEntries(days.map((d) => [d, 0]));
     for (const p of state.posts) if (p.status === "published") { const k = dayKey(new Date(p.created_at)); if (k in counts) counts[k]++; }
-    const max = Math.max(...Object.values(counts));
+    const max = Math.max(0, ...Object.values(counts));
     if (max === 0) {
-      box.replaceChildren(empty("So'nggi 14 kunda post joylanmagan", "Agent post joylagach, grafik shu yerda paydo bo'ladi.",
+      box.replaceChildren(empty(`So'nggi ${chartRange} kunda post joylanmagan`, "Agent post joylagach, grafik shu yerda paydo bo'ladi.",
         el("button", { class: "btn", type: "button", "data-goto": "agent", text: "Agentni ochish" })));
       return;
     }
-    const top = Math.max(2, Math.ceil(max / 2) * 2); // even axis max so the midline is a whole number
-    const ticks = [0, top / 2, top];
-    const y = el("div", { class: "y" }, ...ticks.map((t) => el("span", { style: `bottom:${(t / top) * 100}%`, text: t })));
-    const plot = el("div", { class: "plot" },
-      ...ticks.slice(1).map((t) => el("div", { class: "grid", style: `bottom:${(t / top) * 100}%` })),
-      ...days.map((d) => {
-        const n = counts[d];
-        return el("div", { class: "bar", title: `${d}: ${n} ta post` },
-          n ? el("i", { style: `height:${(n / top) * 100}%` }) : null,
-          el("span", { text: d.slice(8) }));
-      }));
-    box.replaceChildren(y, plot);
+    const W = Math.max(box.clientWidth, 320), H = 220, L = 28, B = 22, T = 8;
+    const top = Math.max(2, Math.ceil(max / 2) * 2), ph = H - B - T, slot = (W - L) / days.length;
+    const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `So'nggi ${chartRange} kunda joylangan postlar` });
+    for (const t of [0, top / 2, top]) {
+      const y = T + ph - (t / top) * ph;
+      g.append(svg("line", { class: t ? "gl" : "base", x1: L, x2: W, y1: y, y2: y }), svg("text", { class: "yl", x: L - 8, y: y + 4, "text-anchor": "end" }, t));
+    }
+    const tip = el("div", { class: "tip hidden" });
+    const every = chartRange > 14 ? 5 : 1;
+    days.forEach((d, i) => {
+      const n = counts[d], x = L + i * slot, bw = Math.min(22, slot * 0.6), h = n ? Math.max(3, (n / top) * ph) : 2;
+      const col = svg("g", { class: "col" },
+        svg("rect", { class: "band", x: x + 1, y: T, width: slot - 2, height: ph, rx: 3 }),
+        svg("rect", { class: n ? "b" : "b zero", x: x + (slot - bw) / 2, y: T + ph - h, width: bw, height: h, rx: 2 }));
+      if (i % every === 0 || i === days.length - 1) g.append(svg("text", { class: "xl", x: x + slot / 2, y: H - 4, "text-anchor": "middle" }, d.slice(8)));
+      col.addEventListener("mouseenter", () => {
+        tip.replaceChildren(el("b", { text: `${n} ta post` }), " · " + new Date(d + "T12:00:00").toLocaleDateString("uz-UZ", { day: "numeric", month: "long" }));
+        tip.style.left = `${((x + slot / 2) / W) * 100}%`; tip.style.top = `${((T + ph - h) / H) * 100}%`;
+        tip.classList.remove("hidden");
+      });
+      col.addEventListener("mouseleave", () => tip.classList.add("hidden"));
+      g.append(col);
+    });
+    box.replaceChildren(g, tip);
   }
+  window.addEventListener("resize", () => { if (!$("view-overview").classList.contains("hidden")) renderChart(); });
+
+  const MONTHS = ["yan", "fev", "mar", "apr", "may", "iyn", "iyl", "avg", "sen", "okt", "noy", "dek"];
+  function renderQueue(queue, res) {
+    const box = $("queue");
+    if (!queue) { box.replaceChildren(el("li", {}, msg("error", res.reason.message))); return; }
+    if (!queue.length) { box.replaceChildren(el("li", { class: "empty-li" }, empty("Navbat bo'sh", "Postni kerakli vaqtga rejalashtirsangiz, shu yerda ko'rinadi."))); return; }
+    box.replaceChildren(...queue.slice(0, 5).map((p) => {
+      const d = new Date(p.scheduled_at);
+      const day = d.toLocaleDateString("uz-UZ", { timeZone: TZ, day: "2-digit" });
+      const mon = MONTHS[Number(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, month: "numeric" }).format(d)) - 1];
+      const hm = d.toLocaleTimeString("uz-UZ", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
+      return el("li", {},
+        el("div", { class: "when" }, el("b", { text: day }), el("span", { text: mon })),
+        el("div", {}, el("div", { class: "cap", text: p.caption }), el("div", { class: "meta", text: `${hm} · @${p.username} · ${until(p.scheduled_at)} qoldi` })));
+    }));
+  }
+
+  function renderFeed(res) {
+    const box = $("feed");
+    if (res.status !== "fulfilled") { box.replaceChildren(el("li", {}, msg("error", res.reason.message))); return; }
+    if (!res.value.length) { box.replaceChildren(el("li", {}, empty("Hali faoliyat yo'q", "Agent, rejalashtiruvchi va siz bajargan har bir amal shu yerda yoziladi."))); return; }
+    box.replaceChildren(...res.value.map((r) => {
+      const [cls, ic] = FEED[r.action] || [r.level === "error" ? "bad" : r.level === "warning" ? "warn" : "", "spark"];
+      return el("li", { class: cls },
+        el("span", { class: "ico" }, icon(ic)),
+        el("div", {}, el("div", {}, r.message, r.permalink ? el("span", {}, " · ", el("a", { href: r.permalink, target: "_blank", rel: "noopener noreferrer", text: "ochish" })) : null),
+          el("div", { class: "who", text: WHO[r.actor] || r.actor })),
+        el("span", { class: "ago", title: fmtDate(r.at), text: ago(r.at) }));
+    }));
+  }
+
   function renderIntegrations(res) {
     const box = $("integrations");
     if (res.status !== "fulfilled") { box.replaceChildren(el("li", {}, msg("error", res.reason.message))); return; }
@@ -211,12 +331,6 @@
       el("span", { class: "name", text: i.name }),
       i.key === data.active_llm ? el("span", { class: "tag", text: "faol" }) : null,
       el("span", { class: "det", text: i.detail || (i.connected ? "Ulangan" : "Ulanmagan") }))));
-  }
-  function renderActivity(res) {
-    const box = $("activity");
-    if (res.status !== "fulfilled") { box.replaceChildren(msg("error", res.reason.message)); return; }
-    if (!state.posts.length) { box.replaceChildren(empty("Hali faoliyat yo'q", "Agent bajargan ishlar shu yerda ko'rinadi.")); return; }
-    box.replaceChildren(postsTable(state.posts.slice(0, 6)));
   }
   function postsTable(rows) {
     return el("table", {},
@@ -487,7 +601,7 @@
   });
 
   // ---------- keys ----------
-  const GROUPS = { ai: "AI — kamida bittasini to'ldiring", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
+  const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
   loaders.keys = async () => {
     try {
       const data = await api("/api/v1/settings/keys");
@@ -495,6 +609,12 @@
       const form = $("keysForm"); form.replaceChildren();
       for (const [g, title] of Object.entries(GROUPS)) {
         form.append(el("h3", { text: title }));
+        if (g === "access") {
+          const env = data.env_admin_emails || [];
+          form.append(el("div", { class: "help" },
+            env.length ? `Doimiy admin (serverdagi GOOGLE_ADMIN_EMAIL): ${env.join(", ")}. ` : "",
+            `Hozir siz ${state.me.email} bilan kirgansiz. Boshqa Google akkaunt bilan kirish uchun uni pastdagi ro'yxatga qo'shib saqlang, keyin yuqoridagi "Akkauntni almashtirish" tugmasini bosing.`));
+        }
         for (const f of data.fields.filter((x) => x.group === g)) {
           const status = el("span", { class: "state " + (f.is_set ? "ok" : "no"), text: f.is_set ? (f.source === "site" ? "saqlangan" : "server env") : "kiritilmagan" });
           let input;
@@ -511,6 +631,21 @@
             el("label", { for: "k-" + f.key }, el("span", { class: "key-head" }, el("span", { text: f.label }), el("span", { class: "state" }, status, clear))),
             input,
             f.help ? el("div", { class: "help", text: f.help }) : null));
+          if (f.key === "claude_code_enabled") {
+            const out = el("div", { class: "help" });
+            form.append(el("div", { class: "cc-check" },
+              el("button", { class: "btn sm", type: "button", onclick: (ev) => busy(ev.target, "Tekshirilmoqda…", async () => {
+                try {
+                  const r = await api("/api/v1/settings/claude-code/check", { method: "POST" });
+                  const ok = r.installed && r.logged_in && r.subscription;
+                  out.replaceChildren(msg(ok ? "success" : "error",
+                    !r.installed ? (r.detail || "Claude Code topilmadi")
+                    : !r.logged_in ? "Claude Code o'rnatilgan, lekin kirilmagan. Terminalda `claude` ni ochib, Pro akkauntingiz bilan kiring."
+                    : !r.subscription ? `Claude Code API kaliti bilan kirgan (${r.auth_method}). Obuna hisobidan ishlashi uchun claude.ai akkaunti bilan qayta kiring.`
+                    : `Tayyor: Claude Code obunangiz bilan kirgan (${r.auth_method}).`));
+                } catch (e) { out.replaceChildren(msg("error", e.message)); }
+              }) }, "Claude Code ulanishini tekshirish"), out));
+          }
         }
       }
     } catch (e) { show("keysMsg", "error", e.message); }
@@ -532,34 +667,126 @@
     await saveKeys(values);
   }));
 
+  // ---------- templates ----------
+  document.querySelectorAll("#chips [data-tpl]").forEach((b) => b.addEventListener("click", () => {
+    const t = $("topic");
+    t.value = b.dataset.tpl;
+    t.dispatchEvent(new Event("input"));
+    t.focus();
+    const i = t.value.indexOf("…");
+    if (i >= 0) t.setSelectionRange(i, i + 1); // cursor lands on the part to fill in
+  }));
+
+  // ---------- command palette (Ctrl/Cmd + K) ----------
+  function commands() {
+    const list = [
+      ["Boshqaruv", "sahifa", () => openView("overview")],
+      ["Agent — yangi post", "sahifa", () => { openView("agent"); $("topic").focus(); }],
+      ["Postlar va reja", "sahifa", () => openView("posts")],
+      ["Instagram akkauntlar", "sahifa", () => openView("accounts")],
+    ];
+    if (isAdmin()) list.push(["API kalitlar", "sahifa", () => openView("keys")]);
+    list.push(
+      ["Tungi / kunduzgi rejim", "amal", () => $("themeBtn").click()],
+      ["Ma'lumotlarni yangilash", "amal", () => openView(new URLSearchParams(location.search).get("view") || "overview")],
+      ["Google akkauntni almashtirish", "amal", () => $("switchBtn").click()],
+      ["Chiqish", "amal", () => $("logoutBtn").click()],
+    );
+    return list;
+  }
+  let palItems = [], palSel = 0, palReturn = null;
+  function renderPalette() {
+    const q = $("paletteIn").value.trim().toLowerCase();
+    palItems = commands().filter(([t]) => t.toLowerCase().includes(q));
+    palSel = Math.min(palSel, Math.max(0, palItems.length - 1));
+    $("paletteList").replaceChildren(...(palItems.length ? palItems.map(([t, kind], i) =>
+      el("li", { role: "option", "aria-selected": i === palSel ? "true" : "false",
+        onmousemove: () => { if (palSel !== i) { palSel = i; renderPalette(); } },
+        onclick: () => runPalette(i) }, t, el("small", { text: kind })))
+      : [el("li", { class: "none", text: "Hech narsa topilmadi" })]));
+  }
+  function openPalette() {
+    if (!state.me) return;
+    palReturn = document.activeElement;
+    $("palette").classList.remove("hidden");
+    $("paletteIn").value = ""; palSel = 0; renderPalette();
+    $("paletteIn").focus();
+  }
+  function closePalette() {
+    $("palette").classList.add("hidden");
+    if (palReturn && palReturn.focus) palReturn.focus();
+  }
+  function runPalette(i) {
+    const item = palItems[i];
+    closePalette();
+    if (item) item[2]();
+  }
+  $("cmdkBtn").addEventListener("click", openPalette);
+  $("paletteIn").addEventListener("input", () => { palSel = 0; renderPalette(); });
+  $("palette").addEventListener("click", (e) => { if (e.target === $("palette")) closePalette(); });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("palette").classList.contains("hidden") ? openPalette() : closePalette(); return; }
+    if ($("palette").classList.contains("hidden")) return;
+    if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); palSel = (palSel + 1) % Math.max(1, palItems.length); renderPalette(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); palSel = (palSel - 1 + palItems.length) % Math.max(1, palItems.length); renderPalette(); }
+    else if (e.key === "Enter") { e.preventDefault(); runPalette(palSel); }
+  });
+
   // ---------- boot ----------
   $("logoutBtn").addEventListener("click", async () => {
     try { await api("/api/v1/auth/logout", { method: "POST" }); } finally { location.href = "/"; }
+  });
+  // Sign out, then go straight to Google's account chooser (prompt=select_account).
+  $("switchBtn").addEventListener("click", async () => {
+    try { await api("/api/v1/auth/logout", { method: "POST" }); } catch (_) { /* already signed out */ }
+    location.href = "/api/v1/auth/google/login";
   });
   (async () => {
     const params = new URLSearchParams(location.search);
     const errorMap = {
       access_denied: "Bu Google hisobiga ruxsat berilmagan. Faqat administrator yoki taklif qilingan hisoblar kira oladi.",
       google_oauth_failed: "Google orqali kirish bajarilmadi. Qayta urinib ko'ring.",
+      google_denied: "Google'da kirish bekor qilindi. Qayta urinib ko'ring va akkauntni tanlang.",
+      missing_code: "Google javobi to'liq kelmadi. Qayta urinib ko'ring.",
+      rate_limited: "Juda ko'p urinish bo'ldi. Bir daqiqadan keyin qayta urinib ko'ring.",
       instagram_denied: "Instagram ulanishi bekor qilindi.",
       state_expired: "Ulanish sessiyasi eskirdi. Qayta urinib ko'ring.",
       meta_not_configured: "Avval Kalitlar sahifasida Meta sozlamalarini kiriting.",
     };
     const err = params.get("error");
+    const reason = params.get("reason");
+    const who = params.get("email");
+    const reasonMap = {
+      not_invited: `${who || "Bu akkaunt"} ga ruxsat berilmagan. Admin akkaunt bilan kirib, "API kalitlar → Kirish" bo'limiga shu manzilni qo'shing (yoki serverdagi GOOGLE_ADMIN_EMAIL ga yozing) va qayta urinib ko'ring.`,
+      removed_from_admins: `${who || "Bu akkaunt"} admin ro'yxatidan olib tashlangan. Ro'yxatdagi akkaunt bilan kiring.`,
+      deactivated: `${who || "Bu akkaunt"} o'chirib qo'yilgan. Administratorga murojaat qiling.`,
+      email_not_verified: "Bu Google akkauntning email manzili tasdiqlanmagan.",
+      google_sub_mismatch: `${who || "Bu email"} boshqa Google akkauntga bog'langan. Avval shu emailga ulangan akkaunt bilan kiring.`,
+    };
+    const errText = (reason && reasonMap[reason]) || errorMap[err] || (err ? "Xatolik: " + err : "");
     try {
       const me = await api("/api/v1/auth/me");
       state.me = me.user; state.csrf = me.csrf_token;
     } catch (_) {
       $("login").classList.remove("hidden");
-      if (err) show("loginMsg", "error", errorMap[err] || "Xatolik: " + err);
+      if (err) show("loginMsg", "error", errText);
       return;
     }
     $("app").classList.remove("hidden");
     $("whoName").textContent = state.me.name || state.me.email;
     $("whoRole").textContent = state.me.role;
     if (!isAdmin()) document.querySelectorAll("[data-admin]").forEach((b) => b.classList.add("hidden"));
-    if (err) toast("error", errorMap[err] || "Xatolik: " + err);
+    if (err) toast("error", errText);
     if (params.get("connected")) toast("success", `${params.get("connected")} ta Instagram akkaunt ulandi`);
     openView(params.get("view") || (params.get("connected") ? "accounts" : "overview"));
+    // Keep the live feed and countdowns fresh while the overview is open (every 60 s).
+    setInterval(() => {
+      if (document.hidden || $("view-overview").classList.contains("hidden")) return;
+      Promise.allSettled([api("/api/v1/activity?limit=12"), api("/api/v1/instagram/scheduled")]).then(([f, s]) => {
+        renderFeed(f);
+        if (s.status === "fulfilled") renderQueue(s.value.items.filter((p) => p.status === "scheduled"), s);
+      });
+    }, 60000);
   })();
 })();

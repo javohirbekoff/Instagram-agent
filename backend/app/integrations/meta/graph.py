@@ -119,12 +119,33 @@ class MetaGraph:
                 raise MetaError("Instagram akkaunt ID topilmadi")
             return [DiscoveredAccount(ig_id, str(me.get("username", "")), me.get("name"),
                                       me.get("profile_picture_url"), "instagram")]
-        data = await self.get("me/assigned_instagram_accounts")
+        # 1) System user / Unified Login token: IG accounts assigned directly in Business Settings.
+        ids: list[str] = []
+        first_error: MetaError | None = None
+        try:
+            data = await self.get("me/assigned_instagram_accounts")
+            ids = [str(i.get("id")) for i in data.get("data", []) if i.get("id")]
+        except MetaTokenInvalid:
+            raise
+        except MetaError as exc:
+            first_error = exc
+        # 2) Facebook Login token: IG professional accounts linked to the user's Facebook Pages.
+        if not ids:
+            try:
+                pages = await self.get("me/accounts", fields="instagram_business_account",
+                                       limit=100)
+                for page in pages.get("data", []):
+                    iba = page.get("instagram_business_account") or {}
+                    if iba.get("id") and str(iba["id"]) not in ids:
+                        ids.append(str(iba["id"]))
+            except MetaTokenInvalid:
+                raise
+            except MetaError as exc:
+                first_error = first_error or exc
+        if not ids and first_error is not None:
+            raise first_error
         accounts: list[DiscoveredAccount] = []
-        for item in data.get("data", []):
-            ig_id = str(item.get("id", ""))
-            if not ig_id:
-                continue
+        for ig_id in ids:
             info = await self.get(ig_id, fields="id,username,name,profile_picture_url")
             accounts.append(DiscoveredAccount(ig_id, str(info.get("username", "")), info.get("name"),
                                               info.get("profile_picture_url"), "facebook"))

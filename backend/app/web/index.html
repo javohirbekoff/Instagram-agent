@@ -39,8 +39,10 @@
     <header class="top">
       <div class="crumb"><span>Xasan AI</span><span class="sep">/</span><b id="pageTitle">Boshqaruv</b></div>
       <div class="top-right">
+        <button id="cmdkBtn" class="search-btn" type="button"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Buyruqlar</span><kbd>Ctrl K</kbd></button>
         <button id="themeBtn" class="icon-btn" type="button" aria-label="Tungi yoki kunduzgi rejim" title="Tungi / kunduzgi rejim"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
         <div class="me"><span id="whoName"></span><span id="whoRole" class="role"></span></div>
+        <button id="switchBtn" class="btn ghost sm" type="button" title="Boshqa Google akkaunt bilan kirish">Akkauntni almashtirish</button>
         <button id="logoutBtn" class="btn ghost sm" type="button">Chiqish</button>
       </div>
     </header>
@@ -51,20 +53,33 @@
 
       <!-- OVERVIEW -->
       <section id="view-overview" class="view">
+        <div id="hero"></div>
         <div class="stats" id="kpis"></div>
         <div class="split">
           <div class="box">
-            <div class="box-head"><h2>Joylangan postlar</h2><span class="muted">so'nggi 14 kun</span></div>
+            <div class="box-head">
+              <h2>Nashrlar</h2>
+              <div class="seg sm" role="radiogroup" aria-label="Davr">
+                <label><input type="radio" name="range" value="14" checked> 14 kun</label>
+                <label><input type="radio" name="range" value="30"> 30 kun</label>
+              </div>
+            </div>
             <div id="chart" class="chart"></div>
+          </div>
+          <div class="box">
+            <div class="box-head"><h2>Navbatda</h2><button class="btn link" data-goto="posts">Barchasi</button></div>
+            <ul id="queue" class="queue"></ul>
+          </div>
+        </div>
+        <div class="split">
+          <div class="box">
+            <div class="box-head"><h2>Agent faoliyati</h2><span class="live"><span class="dot"></span>jonli</span></div>
+            <ol id="feed" class="feed"></ol>
           </div>
           <div class="box">
             <div class="box-head"><h2>Xizmatlar</h2><button class="btn link" data-goto="keys" data-admin>Sozlash</button></div>
             <ul id="integrations" class="svc"></ul>
           </div>
-        </div>
-        <div class="box">
-          <div class="box-head"><h2>So'nggi faoliyat</h2><button class="btn link" data-goto="posts">Barchasi</button></div>
-          <div id="activity" class="flush"></div>
         </div>
       </section>
 
@@ -76,6 +91,12 @@
             <label for="topic" class="sr">Agentga topshiriq</label>
             <textarea id="topic" rows="1" maxlength="500" placeholder="Topshiriq yozing, masalan: talabalar uchun Python o'rganish haqida motivatsion post"></textarea>
             <button id="genBtn" class="btn primary" type="submit">Ishga tushirish</button>
+          </div>
+          <div class="chips" id="chips" aria-label="Tayyor shablonlar">
+            <button type="button" data-tpl="Mavzu: … — auditoriya uchun 3 ta amaliy maslahatdan iborat foydali post tayyorla">Maslahatlar ro'yxati</button>
+            <button type="button" data-tpl="Mavzu: … — ko'p uchraydigan xatolar va ularni tuzatish haqida post tayyorla">Ko'p uchraydigan xatolar</button>
+            <button type="button" data-tpl="Mavzu: … — shaxsiy tajriba asosida qisqa hikoya shaklidagi motivatsion post tayyorla">Hikoya / motivatsiya</button>
+            <button type="button" data-tpl="Mahsulot yoki xizmat: … — afzalliklari va chaqiriq bilan e'lon posti tayyorla">E'lon</button>
           </div>
           <details class="cmd-opts">
             <summary>Parametrlar</summary>
@@ -172,12 +193,21 @@
   </div>
 </div>
 
+<div id="palette" class="palette hidden" role="dialog" aria-modal="true" aria-label="Buyruqlar paneli">
+  <div class="palette-box">
+    <input id="paletteIn" type="text" placeholder="Buyruq yoki sahifa nomini yozing…" autocomplete="off" aria-controls="paletteList">
+    <ul id="paletteList" role="listbox"></ul>
+    <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> tanlash</span><span><kbd>Enter</kbd> bajarish</span><span><kbd>Esc</kbd> yopish</span></div>
+  </div>
+</div>
+
 <div id="login" class="login hidden">
   <div class="login-card">
     <div class="login-mark" aria-hidden="true">X</div>
     <h1>Xasan AI</h1>
     <p>Instagram akkauntingiz uchun post tayyorlaydigan va joylaydigan AI agent.</p>
     <a class="btn primary block" href="/api/v1/auth/google/login">Google orqali kirish</a>
+    <p class="login-hint">Kirishda Google qaysi akkauntni tanlashni so'raydi. Ruxsat berilgan istalgan akkauntingiz bilan kirishingiz mumkin.</p>
     <div id="loginMsg"></div>
   </div>
 </div>

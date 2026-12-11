@@ -127,6 +127,11 @@ async def test_connect_and_publish_with_duplicate_protection(app_client, monkeyp
     posts = (await client.get("/api/v1/instagram/posts")).json()
     assert posts[0]["status"] == "published" and posts[0]["permalink"].startswith("https://www.instagram.com/")
 
+    feed = (await client.get("/api/v1/activity")).json()
+    actions = [f["action"] for f in feed]
+    assert actions[0] == "published" and "instagram_connected" in actions
+    assert feed[0]["permalink"].startswith("https://www.instagram.com/")
+
     not_img = await client.post(f"/api/v1/instagram/accounts/{acc_id}/publish", headers=h,
                                 files={"image": ("x.jpg", b"not an image", "image/jpeg")},
                                 data={"caption": "boshqa post"})

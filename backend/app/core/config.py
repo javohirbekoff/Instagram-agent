@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from typing import Literal
 
@@ -15,6 +16,27 @@ def normalize_database_url(url: str) -> str:
         if url.startswith(prefix):
             return "postgresql+psycopg://" + url[len(prefix) :]
     return url
+
+
+_EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
+
+
+def parse_email_list(raw: str | None) -> list[str]:
+    """``"A@x.com, b@y.com;c@z.com"`` -> ``["a@x.com", "b@y.com", "c@z.com"]`` (deduplicated).
+
+    Raises ValueError on anything that is not an e-mail, so a typo never silently locks
+    the owner out.
+    """
+    out: list[str] = []
+    for part in re.split(r"[\s,;]+", raw or ""):
+        email = part.strip().lower()
+        if not email:
+            continue
+        if not _EMAIL_RE.fullmatch(email):
+            raise ValueError(f"Not an e-mail address: {email!r}")
+        if email not in out:
+            out.append(email)
+    return out
 
 
 class Settings(BaseSettings):
@@ -39,12 +61,25 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
     google_redirect_uri: str = ""  # empty = APP_BASE_URL + /api/v1/auth/google/callback
+    # One or more Google accounts that sign in as Super Admin, separated by commas:
+    #   GOOGLE_ADMIN_EMAIL=me@gmail.com,another@gmail.com
+    # More accounts can also be added on the website (API kalitlar -> Kirish).
     google_admin_email: str = ""
+    # Extra Super Admin accounts saved on the website (also settable as GOOGLE_ADMIN_EMAILS).
+    google_admin_emails: str = ""
 
     auth_rate_limit_per_minute: int = 10
 
     # ---- AI text providers (any one is enough; empty key = "not connected") ----
-    llm_provider: Literal["auto", "anthropic", "openai", "gemini"] = "auto"
+    llm_provider: Literal["auto", "claude_code", "anthropic", "openai", "gemini"] = "auto"
+    # Claude subscription (Pro/Max) through the official Claude Code CLI (`claude -p`).
+    claude_code_enabled: Literal["off", "on"] = "off"
+    claude_code_path: str = "claude"
+    claude_code_model: str = ""  # empty = the plan's default model; or an alias like "sonnet"
+    claude_code_oauth_token: SecretStr = SecretStr("")  # from `claude setup-token` (servers)
+    # The CLI starts a fresh process per call and writes a long JSON answer (29 hooks):
+    # it needs more time than a plain HTTP API call.
+    claude_code_timeout_seconds: float = Field(default=300, ge=30, le=1200)
     anthropic_api_key: SecretStr = SecretStr("")
     anthropic_model: str = ""
     openai_api_key: SecretStr = SecretStr("")
@@ -78,10 +113,10 @@ class Settings(BaseSettings):
     def _normalize_db(cls, v: str) -> str:
         return normalize_database_url(v)
 
-    @field_validator("google_admin_email")
+    @field_validator("google_admin_email", "google_admin_emails")
     @classmethod
     def _normalize_email(cls, v: str) -> str:
-        return v.strip().lower()
+        return ",".join(parse_email_list(v))
 
     @model_validator(mode="after")
     def _derive_urls(self) -> Settings:
@@ -103,7 +138,7 @@ class Settings(BaseSettings):
             missing.append("TOKEN_ENCRYPTION_KEYS")
         if not self.google_client_id or not self.google_client_secret.get_secret_value():
             missing.append("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")
-        if not self.google_admin_email:
+        if not self.admin_emails:
             missing.append("GOOGLE_ADMIN_EMAIL")
         if not self.google_redirect_uri.startswith("https://"):
             missing.append("APP_BASE_URL / GOOGLE_REDIRECT_URI must be https in production")
@@ -118,6 +153,12 @@ class Settings(BaseSettings):
     @property
     def cookie_secure(self) -> bool:
         return self.app_base_url.startswith("https://")
+
+    @property
+    def admin_emails(self) -> frozenset[str]:
+        """All Google accounts allowed to sign in as Super Admin (env + website)."""
+        return frozenset(parse_email_list(self.google_admin_email)
+                         + parse_email_list(self.google_admin_emails))
 
     @property
     def google_configured(self) -> bool:

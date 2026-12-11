@@ -50,6 +50,13 @@ def _storage(settings: Settings, db: AsyncSession) -> Storage:
     return get_storage(settings, db)
 
 
+def _hosts_for_token(token: str) -> tuple[Host, ...]:
+    """Instagram Login tokens start with "IG"; everything else (EAA...) is tried on Facebook first."""
+    if token.startswith("IG"):
+        return ("instagram",)
+    return ("facebook", "instagram")
+
+
 def _cipher(settings: Settings) -> TokenCipher:
     return TokenCipher(settings.token_encryption_keys.get_secret_value())
 
@@ -64,22 +71,35 @@ async def _workspace(db: AsyncSession) -> AdminAccount:
 async def connect_with_token(db: AsyncSession, settings: Settings, token: str,
                              *, expires_in: int | None = None) -> list[InstagramAccount]:
     """Detect which kind of token this is, discover IG accounts, store them encrypted."""
-    token = token.strip()
-    if len(token) < 20:
+    if len(token.strip()) < 20:
         raise ValidationFailed("Token juda qisqa")
+    token = "".join(token.split())  # copy/paste often adds spaces or line breaks
+    hosts = _hosts_for_token(token)
     discovered = None
-    last_error: MetaError | None = None
-    for host in ("facebook", "instagram"):
+    first_error: MetaError | None = None
+    facebook_ok_but_empty = False
+    for host in hosts:
         try:
-            graph = MetaGraph(version=settings.meta_graph_api_version, token=token, host=host)  # type: ignore[arg-type]
+            graph = MetaGraph(version=settings.meta_graph_api_version, token=token, host=host)
             discovered = await graph.discover_accounts()
             if discovered:
                 break
+            facebook_ok_but_empty = facebook_ok_but_empty or host == "facebook"
         except MetaError as exc:
-            last_error = exc
+            # Keep the most likely host's error: a later host's "Cannot parse access token"
+            # would hide the real reason.
+            first_error = first_error or exc
     if not discovered:
-        if last_error:
-            raise last_error
+        if facebook_ok_but_empty:
+            raise ValidationFailed(
+                "Token yaroqli, lekin unga birorta ham Instagram akkaunt biriktirilmagan. "
+                "Business Settings → Users → System users → (system user) → Assign assets → "
+                "Instagram accounts → akkauntingizni tanlab Full control bering, so'ng tokenni "
+                "qaytadan yarating (instagram_basic, instagram_content_publish, "
+                "business_management)."
+            )
+        if first_error:
+            raise first_error
         raise ValidationFailed("Bu token bilan birorta ham Instagram professional akkaunt topilmadi")
 
     ws = await _workspace(db)

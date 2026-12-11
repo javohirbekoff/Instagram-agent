@@ -19,11 +19,12 @@ from app.api.deps import (
     google_client_dep,
     rate_limit,
 )
-from app.core.errors import AppError, ProviderNotConnected
+from app.core.errors import AccessDenied, AppError, ProviderNotConnected
 from app.core.sessions import CSRF_COOKIE, SESSION_COOKIE
 from app.integrations.google_oauth import GoogleOAuthClient
 from app.schemas.users import MeOut, UserOut
 from app.services.auth_service import authorize_identity, consume_state, start_google_login
+from app.services.runtime_settings import effective_settings
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -31,8 +32,14 @@ GoogleDep = Annotated[GoogleOAuthClient, Depends(google_client_dep)]
 AuthRateLimit = Depends(rate_limit("auth", 10, 60))
 
 
-def _login_error_redirect(settings_base: str, code: str) -> RedirectResponse:
-    return RedirectResponse(f"{settings_base.rstrip('/')}/?error={quote(code)}", status_code=302)
+def _login_error_redirect(settings_base: str, code: str, reason: str | None = None,
+                          email: str | None = None) -> RedirectResponse:
+    url = f"{settings_base.rstrip('/')}/?error={quote(code)}"
+    if reason:
+        url += f"&reason={quote(reason[:64])}"
+    if email:
+        url += f"&email={quote(email[:320])}"
+    return RedirectResponse(url, status_code=302)
 
 
 @router.get("/google/login", dependencies=[AuthRateLimit], status_code=302)
@@ -68,16 +75,19 @@ async def google_callback(
             return _login_error_redirect(settings.app_base_url, "missing_code")
         tokens = await google.exchange_code(code=code, code_verifier=state_data["verifier"])
         identity = await google.verify_id_token(tokens["id_token"], expected_nonce=state_data["nonce"])
+        effective = await effective_settings(db, settings)  # env + admins saved on the site
         user = await authorize_identity(
             db,
             identity,
-            admin_email=settings.google_admin_email,
+            admin_emails=effective.admin_emails,
             ip=client_ip(request),
             user_agent=request.headers.get("user-agent"),
         )
     except AppError as exc:
         log.warning("Google login failed: %s — %s", exc.code, exc.message)
-        return _login_error_redirect(settings.app_base_url, exc.code.lower())
+        reason = exc.details.get("reason") if isinstance(exc, AccessDenied) else None
+        email = exc.details.get("email") if isinstance(exc, AccessDenied) else None
+        return _login_error_redirect(settings.app_base_url, exc.code.lower(), reason, email)
 
     sid, session = await store.create(
         user_id=str(user.id),

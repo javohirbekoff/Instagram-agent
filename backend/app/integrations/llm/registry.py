@@ -8,7 +8,8 @@ from app.core.config import Settings
 from app.core.errors import ProviderNotConnected
 from app.integrations.llm.base import LLMProvider
 
-PROVIDER_ORDER = ("anthropic", "openai", "gemini")
+PROVIDER_ORDER = ("claude_code", "anthropic", "openai", "gemini")
+API_PROVIDERS = ("anthropic", "openai", "gemini")
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +22,8 @@ class ProviderStatus:
 
 def provider_statuses(settings: Settings) -> list[ProviderStatus]:
     out: list[ProviderStatus] = []
-    for name in PROVIDER_ORDER:
+    out.append(_claude_code_status(settings))
+    for name in API_PROVIDERS:
         key = getattr(settings, f"{name}_api_key").get_secret_value()
         model = getattr(settings, f"{name}_model")
         reason = None
@@ -31,6 +33,18 @@ def provider_statuses(settings: Settings) -> list[ProviderStatus]:
             reason = f"{name.upper()}_MODEL is empty"
         out.append(ProviderStatus(name=name, connected=reason is None, model=model, reason=reason))
     return out
+
+
+def _claude_code_status(settings: Settings) -> ProviderStatus:
+    from app.integrations.llm.claude_code import find_claude
+
+    reason = None
+    if settings.claude_code_enabled != "on":
+        reason = "Claude obunasi yoqilmagan"
+    elif find_claude(settings.claude_code_path) is None:
+        reason = "Claude Code topilmadi (o'rnating yoki CLAUDE_CODE_PATH ni to'g'rilang)"
+    return ProviderStatus(name="claude_code", connected=reason is None,
+                          model=settings.claude_code_model or "obuna modeli", reason=reason)
 
 
 def get_llm(settings: Settings) -> LLMProvider:
@@ -44,9 +58,17 @@ def get_llm(settings: Settings) -> LLMProvider:
         ready = [n for n in PROVIDER_ORDER if statuses[n].connected]
         if not ready:
             raise ProviderNotConnected(
-                "No AI provider connected. Set one of ANTHROPIC_/OPENAI_/GEMINI_ API_KEY + MODEL."
+                "AI ulanmagan: Claude obunasini yoqing yoki Claude/ChatGPT/Gemini API kalitini kiriting."
             )
         name = ready[0]
+
+    if name == "claude_code":
+        from app.integrations.llm.claude_code import ClaudeCodeProvider, find_claude
+
+        return ClaudeCodeProvider(
+            find_claude(settings.claude_code_path) or settings.claude_code_path,
+            settings.claude_code_model, settings.claude_code_timeout_seconds,
+            settings.claude_code_oauth_token.get_secret_value() or None)
 
     from app.integrations.llm import http_providers as hp  # httpx imported only when needed
 

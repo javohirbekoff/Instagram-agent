@@ -125,3 +125,32 @@ async def test_refresh_instagram_token_ok_and_invalid() -> None:
 
     with pytest.raises(MetaTokenInvalid):
         await refresh_instagram_token("IGAAold", transport=httpx.MockTransport(bad))
+
+
+async def test_discover_falls_back_to_page_linked_accounts() -> None:
+    t = transport({
+        ("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"): {"data": []},
+        ("GET", "graph.facebook.com/v26.0/me/accounts"):
+            {"data": [{"id": "P1", "instagram_business_account": {"id": "555"}}, {"id": "P2"}]},
+        ("GET", "graph.facebook.com/v26.0/555"): {"id": "555", "username": "page_ig"},
+    }, [])
+    g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
+    accs = await g.discover_accounts()
+    assert [(a.ig_user_id, a.username) for a in accs] == [("555", "page_ig")]
+
+
+async def test_discover_empty_when_nothing_assigned() -> None:
+    t = transport({
+        ("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"): {"data": []},
+        ("GET", "graph.facebook.com/v26.0/me/accounts"): {"data": []},
+    }, [])
+    g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
+    assert await g.discover_accounts() == []
+
+
+async def test_discover_invalid_token_raises_immediately() -> None:
+    t = transport({("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"):
+                   (400, {"error": {"code": 190, "message": "Invalid OAuth access token"}})}, [])
+    g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
+    with pytest.raises(MetaTokenInvalid):
+        await g.discover_accounts()

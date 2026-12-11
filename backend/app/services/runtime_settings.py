@@ -14,7 +14,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import Settings, parse_email_list
 from app.core.crypto import CryptoError, TokenCipher
 from app.core.errors import ValidationFailed
 from app.models import SystemSetting
@@ -32,9 +32,19 @@ class FieldSpec:
 
 
 FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("google_admin_emails", "Qo'shimcha admin Google akkauntlari", False, "access",
+              help="Saytga Super Admin sifatida kira oladigan Gmail manzillar, vergul bilan: "
+                   "a@gmail.com, b@gmail.com. Serverdagi GOOGLE_ADMIN_EMAIL har doim kira oladi"),
     FieldSpec("llm_provider", "Qaysi AI ishlatilsin", False, "ai",
-              choices=("auto", "anthropic", "openai", "gemini"),
-              help="auto = kaliti bor birinchi provider"),
+              choices=("auto", "claude_code", "anthropic", "openai", "gemini"),
+              help="auto = ulangan birinchi provider (Claude obunasi yoqilgan bo'lsa — u)"),
+    FieldSpec("claude_code_enabled", "Claude obunasi (Pro/Max) orqali ishlash", False, "ai",
+              choices=("off", "on"),
+              help="Kompyuterda Claude Code o'rnatilgan va Pro akkaunt bilan kirilgan bo'lishi kerak"),
+    FieldSpec("claude_code_model", "Claude obunasi modeli (ixtiyoriy)", False, "ai",
+              r"^[\w.\-:/]{2,100}$", help="Bo'sh = obunangizdagi standart model; masalan: sonnet, opus"),
+    FieldSpec("claude_code_oauth_token", "Claude Code token (faqat serverda)", True, "ai",
+              help="Railway uchun: kompyuterda `claude setup-token` buyrug'i beradi. Lokal uchun shart emas"),
     FieldSpec("anthropic_api_key", "Claude API key", True, "ai", help="console.anthropic.com → API Keys"),
     FieldSpec("anthropic_model", "Claude model", False, "ai", r"^[\w.\-:/]{2,100}$",
               help="docs.claude.com → Models"),
@@ -77,6 +87,14 @@ def validate_value(spec: FieldSpec, value: str) -> str:
         raise ValidationFailed(f"{spec.label}: must be one of {', '.join(spec.choices)}")
     if spec.pattern and not re.fullmatch(spec.pattern, value):
         raise ValidationFailed(f"{spec.label}: invalid format")
+    if spec.key == "google_admin_emails":
+        try:
+            emails = parse_email_list(value)
+        except ValueError as exc:
+            raise ValidationFailed(f"{spec.label}: {exc}") from exc
+        if len(emails) > 20:
+            raise ValidationFailed(f"{spec.label}: ko'pi bilan 20 ta akkaunt")
+        value = ", ".join(emails)
     return value
 
 
@@ -150,7 +168,8 @@ def describe(base: Settings, overrides: dict[str, str]) -> list[dict[str, Any]]:
     for f in FIELDS:
         env_val = getattr(base, f.key, "")
         env_val = env_val.get_secret_value() if isinstance(env_val, SecretStr) else str(env_val or "")
-        if f.key == "llm_provider" and env_val == "auto" and f.key not in overrides:
+        if f.key in ("llm_provider", "claude_code_enabled") and env_val in ("auto", "off") \
+                and f.key not in overrides:
             env_val = ""
         source = "site" if f.key in overrides else ("env" if env_val else None)
         current = overrides.get(f.key, env_val)

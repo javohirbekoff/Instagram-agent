@@ -17,10 +17,16 @@ from app.api.deps import (
     client_ip,
 )
 from app.core.config import Settings
+from app.core.errors import ValidationFailed
 from app.integrations.llm.registry import provider_statuses
 from app.integrations.storage import builtin_storage_usable, s3_configured
 from app.services.audit import record_audit
-from app.services.runtime_settings import describe, load_overrides, save_values
+from app.services.runtime_settings import (
+    apply_overrides,
+    describe,
+    load_overrides,
+    save_values,
+)
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -46,7 +52,8 @@ def storage_configured(s: Settings) -> bool:
 
 
 def integration_statuses(settings: Settings) -> IntegrationsOut:
-    names = {"anthropic": "Anthropic Claude", "openai": "OpenAI (ChatGPT)", "gemini": "Google Gemini"}
+    names = {"claude_code": "Claude obunasi (Pro/Max)", "anthropic": "Claude API",
+             "openai": "OpenAI (ChatGPT)", "gemini": "Google Gemini"}
     llms = provider_statuses(settings)
     items = [
         IntegrationStatus(key=s.name, name=names[s.name], connected=s.connected,
@@ -84,6 +91,14 @@ async def integrations(_: CurrentUser, settings: EffectiveSettingsDep) -> Integr
 class KeysOut(BaseModel):
     fields: list[dict[str, Any]]
     meta_redirect_uri: str
+    env_admin_emails: list[str] = []  # GOOGLE_ADMIN_EMAIL on the server (always allowed)
+
+
+def _keys_out(base: Settings, overrides: dict[str, str]) -> KeysOut:
+    from app.core.config import parse_email_list
+
+    return KeysOut(fields=describe(base, overrides), meta_redirect_uri=base.meta_redirect_uri,
+                   env_admin_emails=parse_email_list(base.google_admin_email))
 
 
 class KeysIn(BaseModel):
@@ -92,16 +107,39 @@ class KeysIn(BaseModel):
 
 @router.get("/keys", response_model=KeysOut)
 async def get_keys(_: SuperAdmin, db: DbDep, base: SettingsDep) -> KeysOut:
-    overrides = await load_overrides(db, base)
-    return KeysOut(fields=describe(base, overrides), meta_redirect_uri=base.meta_redirect_uri)
+    return _keys_out(base, await load_overrides(db, base))
 
 
 @router.put("/keys", response_model=KeysOut, dependencies=[Csrf])
 async def put_keys(body: KeysIn, actor: SuperAdmin, db: DbDep, base: SettingsDep,
                    request: Request) -> KeysOut:
-    changed = await save_values(db, base, body.values, actor.id)
-    record_audit(db, "setting_changed", actor_user_id=actor.id, ip=client_ip(request),
+    actor_id, actor_email = actor.id, actor.email  # read before a rollback expires `actor`
+    changed = await save_values(db, base, body.values, actor_id)
+    if "google_admin_emails" in changed:
+        after = apply_overrides(base, await load_overrides(db, base))
+        if actor_email not in after.admin_emails:
+            await db.rollback()
+            raise ValidationFailed(
+                "O'zingizning akkauntingizni ro'yxatdan olib tashlay olmaysiz — aks holda saytga "
+                f"kira olmay qolasiz. Avval boshqa akkaunt bilan kiring yoki {actor_email} ni "
+                "ro'yxatda qoldiring."
+            )
+    record_audit(db, "setting_changed", actor_user_id=actor_id, ip=client_ip(request),
                  data={"keys": changed})  # names only, never values
     await db.commit()
-    overrides = await load_overrides(db, base)
-    return KeysOut(fields=describe(base, overrides), meta_redirect_uri=base.meta_redirect_uri)
+    return _keys_out(base, await load_overrides(db, base))
+
+
+@router.post("/claude-code/check", dependencies=[Csrf])
+async def claude_code_check(_: SuperAdmin, settings: EffectiveSettingsDep) -> dict[str, Any]:
+    """Is Claude Code installed here and signed in with a Claude subscription? No secrets returned."""
+    import asyncio
+
+    from app.integrations.llm.claude_code import auth_status, find_claude
+
+    exe = find_claude(settings.claude_code_path)
+    if exe is None:
+        return {"installed": False, "logged_in": False, "subscription": False,
+                "detail": "Claude Code topilmadi. O'rnating: https://code.claude.com/docs/en/setup"}
+    token = settings.claude_code_oauth_token.get_secret_value() or None
+    return await asyncio.to_thread(auth_status, exe, token)
