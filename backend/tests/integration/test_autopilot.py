@@ -255,6 +255,9 @@ async def test_publish_failures_stop_autopilot_until_resume(app_client, migrated
                                                            monkeypatch) -> None:
     client, google = app_client
     h, *_ = await _ready(client, google, monkeypatch)
+    # room for a 4th item today, with or without FFmpeg (Reels) on the test machine
+    await client.put("/api/v1/settings/keys", headers=h,
+                     json={"values": {"autopilot_stories_per_day": "5"}})
     llm = RoutedLLM()
     for _ in range(3):
         assert (await _cycle(migrated_db, llm)).created == 1
@@ -270,7 +273,10 @@ async def test_publish_failures_stop_autopilot_until_resume(app_client, migrated
     st = (await client.get("/api/v1/autopilot/status")).json()
     assert st["mode"] == "waiting"  # no AI key in tests; no longer "stopped"
     assert st["publish_failures_24h"] == 0
-    assert (await _cycle(migrated_db, llm)).created == 1
+    res = await _cycle(migrated_db, llm)
+    logs = [r.message for r in await _rows(migrated_db, select(ActivityLog).where(
+        ActivityLog.action == "autopilot_failed"))]
+    assert res.created == 1, logs
 
 
 async def test_insights_collected_and_summarised(app_client, migrated_db, monkeypatch) -> None:  # type: ignore[no-untyped-def]

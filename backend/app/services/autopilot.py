@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import logging
 import re
@@ -539,7 +540,9 @@ async def queue_candidate(db: AsyncSession, settings: Settings, account: Instagr
     sp = ScheduledPost(
         content_item_id=item.id, variant_id=variant.id, instagram_account_id=account.id,
         scheduled_at=when, status="scheduled",
-        idempotency_key=hashlib.sha256(f"ap|{account.id}|{c.format}|{sha}".encode()).hexdigest())
+        # one key per item: a failed earlier item with an identical design must not block this one
+        idempotency_key=hashlib.sha256(
+            f"ap|{account.id}|{c.format}|{sha}|{item.id}".encode()).hexdigest())
     db.add(sp)
     local = when.astimezone(ZoneInfo(settings.timezone or "Asia/Tashkent"))
     db.add(ActivityLog(
@@ -633,6 +636,12 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
     if not accounts:
         result.skipped = "no_account"
         return
+    if cfg.caps["reel"] and mr.ffmpeg_path() is None:
+        # no FFmpeg on this server: plan without Reels so posts and Stories still go out
+        cfg = dataclasses.replace(cfg, caps={**cfg.caps, "reel": 0})
+        if await redis.set("autopilot:warn:ffmpeg", "1", nx=True, ex=24 * 3600):
+            await _log(db, "autopilot_reels_unavailable",
+                       "Serverda FFmpeg yo'q — Reels o'tkazib yuboriladi", level="warning")
     for account in accounts:
         if await pending_item(db, account.id) is not None:
             continue
@@ -642,11 +651,6 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
                          force=force)
         if slot is None:
             result.skipped = result.skipped or "plan_complete"
-            continue
-        if slot.format == "reel" and mr.ffmpeg_path() is None:
-            if await redis.set("autopilot:warn:ffmpeg", "1", nx=True, ex=24 * 3600):
-                await _log(db, "autopilot_reels_unavailable",
-                           "Serverda FFmpeg yo'q — Reels o'tkazib yuborildi", level="warning")
             continue
         if slot.when - now > PREPARE_AHEAD and not force:
             result.skipped = result.skipped or "waiting_for_slot"
