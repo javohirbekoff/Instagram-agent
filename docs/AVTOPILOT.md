@@ -73,3 +73,15 @@ Chegaralar: bir kunda ko'pi bilan 3 post, 2 Reels, 5 Story (Instagram spam deb h
 ## Statistika paneli
 
 Bosh sahifada: qamrov, ko'rishlar, profil tashriflari, faol auditoriya, reaksiyalar, obunachilar (7 yoki 30 kun), kunlik qamrov grafigi, formatlar bo'yicha o'rtacha natija, eng yaxshi joylash soatlari va eng yaxshi postlar. Akkaunt statistikasi uchun `instagram_manage_insights` ruxsati kerak; ruxsat bo'lmasa, panel buni ochiq yozadi.
+
+## Izoh va Direct xabarlarga avtomatik javob («Javoblar» sahifasi)
+
+Agent har 2 daqiqada oxirgi postlardagi yangi izohlarni va Direct yozishmalarni tekshiradi va javob yozadi:
+
+- Javob odamning tilida (o'zbek, rus, ingliz), qisqa va samimiy bo'ladi. Izohga — 1–2 gap, Direct'ga — to'liqroq.
+- Agent faqat **«Agent biladigan ma'lumotlar»** maydonidagi faktlarga tayanadi (narx, manzil, ish vaqti, telefon, ko'p beriladigan savollar). Bilmagan narsasini o'ylab topmaydi: bunday xabarga muloyim «tez orada javob beramiz» deb yozadi va u **«Sizni kutmoqda»** ro'yxatiga tushadi.
+- Spam, reklama, haqorat va botlarga javob berilmaydi.
+- Har bir izoh va xabarga faqat bir marta javob beriladi; siz o'zingiz javob bergan izoh va yozishmalarga agent aralashmaydi.
+- Izohlar 72 soatgacha, Direct xabarlar Meta qoidasiga ko'ra 24 soat ichida javob oladi. Soatiga ko'pi bilan 30 ta javob (sozlanadi).
+
+Kerakli Meta ruxsatlari: izohlar uchun `instagram_manage_comments` (yoki `instagram_business_manage_comments`), Direct uchun `instagram_manage_messages` (yoki `instagram_business_manage_messages`). Facebook orqali ulangan akkauntlarda Direct xabarlar Instagram'ga bog'langan Facebook sahifa orqali yuboriladi. Ruxsat yetishmasa, agent bu kanalni 6 soatga to'xtatadi va «Javoblar» sahifasida sababini yozadi.

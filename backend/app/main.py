@@ -51,12 +51,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
     if settings.scheduler_enabled and settings.app_env != "test":
         from app.services.autopilot import autopilot_loop
+        from app.services.replies import replies_loop
         from app.services.scheduler import scheduler_loop
 
         tasks.append(asyncio.create_task(scheduler_loop(stop), name="scheduler"))
         # The autopilot has its own loop: writing content can take minutes and must never
         # delay publishing posts that are already due.
         tasks.append(asyncio.create_task(autopilot_loop(stop), name="autopilot"))
+        # Answers to comments and Direct messages run on their own short cycle.
+        tasks.append(asyncio.create_task(replies_loop(stop), name="replies"))
     yield
     log.info("API shutting down: closing pools")
     stop.set()

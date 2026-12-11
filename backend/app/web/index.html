@@ -21,6 +21,7 @@
       <div class="nav-group">
         <button data-view="overview"><svg viewBox="0 0 24 24"><path d="M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z"/></svg><span>Boshqaruv</span></button>
         <button data-view="autopilot"><svg viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg><span>Avtopilot</span><em id="navAuto"></em></button>
+        <button data-view="replies"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg><span>Javoblar</span><em id="navReplies"></em></button>
         <button data-view="agent"><svg viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Agent</span></button>
         <button data-view="posts"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Postlar</span><em id="navCountPosts"></em></button>
       </div>
@@ -216,6 +217,39 @@
             <div id="apForm" class="keys"></div>
             <div class="actions"><button id="apSave" class="btn primary" type="button">Saqlash</button></div>
             <div id="apMsg"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- REPLIES -->
+      <section id="view-replies" class="view">
+        <div class="box">
+          <div class="ap-head">
+            <div id="rpState"></div>
+            <div class="ap-acts">
+              <button id="rpRunNow" class="btn sm" type="button" data-admin>Hozir tekshirish</button>
+            </div>
+          </div>
+        </div>
+        <div class="stats" id="rpStats"></div>
+        <div class="split">
+          <div class="box">
+            <div class="box-head">
+              <h2>Oxirgi javoblar</h2>
+              <div class="seg sm" role="radiogroup" aria-label="Filtr">
+                <label><input type="radio" name="rpFilter" value="" checked> Hammasi</label>
+                <label><input type="radio" name="rpFilter" value="needs_owner"> Sizni kutmoqda</label>
+                <label><input type="radio" name="rpFilter" value="dm"> Direct</label>
+                <label><input type="radio" name="rpFilter" value="comment"> Izohlar</label>
+              </div>
+            </div>
+            <ul id="rpList" class="rp-list"></ul>
+          </div>
+          <div class="box" data-admin>
+            <div class="box-head"><h2>Sozlamalar</h2></div>
+            <div id="rpForm" class="keys"></div>
+            <div class="actions"><button id="rpSave" class="btn primary" type="button">Saqlash</button></div>
+            <div id="rpMsg"></div>
           </div>
         </div>
       </section>

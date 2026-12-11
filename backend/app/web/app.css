@@ -227,6 +227,7 @@ td .err { color: var(--bad); font-size: 12px; margin-top: 2px; }
 .kv span { color: var(--muted); white-space: nowrap; }
 .kv code { word-break: break-all; }
 .keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 24px; margin: 14px 0 18px; }
+.keys .wide { grid-column: 1 / -1; }
 .keys h3 { grid-column: 1 / -1; font-size: 13px; padding: 12px 0 8px; border-bottom: 1px solid var(--line); margin-top: 6px; }
 .keys .key-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .keys .help { font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -409,3 +410,19 @@ kbd { font: 500 11px var(--mono); border: 1px solid var(--line); border-bottom-w
 .login-hint { font-size: 12px; color: var(--muted); margin-top: 14px; }
 .cc-check { display: flex; align-items: center; gap: 10px; margin: -4px 0 14px; }
 @media (max-width: 900px) { .banner { flex-wrap: wrap; } .search-btn { min-width: 0; } .search-btn span, .search-btn kbd { display: none; } }
+
+/* ---------- auto-replies ---------- */
+.rp-list { list-style: none; margin: 0; padding: 0; max-height: 640px; overflow: auto; }
+.rp-item { padding: 12px 0; border-top: 1px solid var(--line-2); display: grid; gap: 6px; }
+.rp-item:first-child { border-top: 0; padding-top: 0; }
+.rp-list .empty-li { border: 0; }
+.rp-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.rp-top .ago { margin-left: auto; font: 11px var(--mono); color: var(--muted); }
+.rp-in { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-out { font-size: 13px; background: var(--accent-bg); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-why { font-size: 12px; color: var(--muted); }
+#rpForm textarea { min-height: 150px; resize: vertical; }
+.ap-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.ap-head > div:first-child { flex: 1; min-width: 0; }
+.ap-acts { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
+@media (max-width: 700px) { .ap-head { flex-direction: column; } }
