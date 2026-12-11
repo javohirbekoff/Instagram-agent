@@ -43,7 +43,8 @@ MAX_DAYS_AHEAD = 90
 SETTING_KEYS = ("autopilot_niche", "autopilot_audience", "autopilot_language",
                 "autopilot_brand_voice", "autopilot_cta", "autopilot_banned_topics",
                 "autopilot_posts_per_day", "autopilot_reels_per_day",
-                "autopilot_stories_per_day", "autopilot_window")
+                "autopilot_stories_per_day", "autopilot_window", "replies_comments",
+                "replies_dms", "replies_per_hour")
 JOB_TTL = 24 * 3600
 
 
@@ -93,7 +94,8 @@ def parse_prompt(command: str, *, now_local: datetime, cfg_text: str) -> str:
         "- report_days: if they ask for statistics/analysis/results, the period in days.\n"
         "- autopilot: 'on'/'off' only if they ask to start/stop the autonomous mode.\n"
         "- settings: only if they clearly change niche, audience, language, voice, CTA, banned "
-        "topics, daily counts or the publishing window.\n"
+        "topics, daily counts or the publishing window, or turn auto-replies on/off "
+        "(replies_comments / replies_dms = 'on'|'off', replies_per_hour = 0-60).\n"
         "- summary (in Uzbek, simple words): what you understood, a short analysis of the plan "
         "(is it realistic, balanced, good for the audience), and exactly what will happen.\n"
         "- questions: only if something essential is ambiguous (still plan the rest).\n"

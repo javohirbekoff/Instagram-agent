@@ -12,6 +12,7 @@ Docs: https://developers.facebook.com/docs/instagram-platform/
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -315,6 +316,42 @@ class MetaGraph:
                               fields="id,caption,media_type,media_product_type,timestamp,"
                                      "permalink,like_count,comments_count", limit=limit)
         return list(data.get("data") or [])
+
+    # ---------- comments & Direct messages (auto-replies) ----------
+    async def media_comments(self, media_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Top-level comments of one media, newest first, with the usernames that replied."""
+        data = await self.get(f"{media_id}/comments",
+                              fields="id,text,timestamp,username,from,replies{id,username}",
+                              limit=limit)
+        return list(data.get("data") or [])
+
+    async def reply_to_comment(self, comment_id: str, message: str) -> str:
+        data = await self.post(f"{comment_id}/replies", message=message)
+        return str(data.get("id") or "")
+
+    async def messaging_page(self, ig_user_id: str) -> tuple[str, str] | None:
+        """Facebook-login tokens send DMs through the Facebook Page linked to the Instagram
+        account, with that Page's own token. Returns (page_id, page_token) or None."""
+        data = await self.get("me/accounts", fields="id,access_token,instagram_business_account",
+                              limit=100)
+        for page in data.get("data") or []:
+            if str((page.get("instagram_business_account") or {}).get("id")) == ig_user_id \
+                    and page.get("access_token"):
+                return str(page["id"]), str(page["access_token"])
+        return None
+
+    async def conversations(self, owner_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Recent Instagram conversations with their latest messages (newest first)."""
+        data = await self.get(f"{owner_id}/conversations", platform="instagram", limit=limit,
+                              fields="id,updated_time,"
+                                     "messages.limit(10){id,created_time,from,to,message}")
+        return list(data.get("data") or [])
+
+    async def send_message(self, owner_id: str, recipient_id: str, text: str) -> str:
+        data = await self.post(f"{owner_id}/messages",
+                               recipient=json.dumps({"id": recipient_id}),
+                               message=json.dumps({"text": text}, ensure_ascii=False))
+        return str(data.get("message_id") or "")
 
     async def biography(self, ig_user_id: str) -> str:
         try:

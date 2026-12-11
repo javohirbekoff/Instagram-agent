@@ -85,6 +85,7 @@
   const VIEWS = {
     overview: ["Boshqaruv", "Instagram akkaunt va agentning joriy holati."],
     autopilot: ["Avtopilot", "Agent o'zi mavzu tanlaydi, post, Reels va Story yaratadi, sifatini tekshiradi, joylaydi va natijalarni tahlil qiladi."],
+    replies: ["Javoblar", "Agent izohlar va Direct xabarlarga o'zi javob beradi. Bilmagan savollarini sizga qoldiradi."],
     agent: ["Agent", "Qo'lda post tayyorlash: agent 29 ta hookni baholaydi, post yozadi va sifatini tekshiradi."],
     posts: ["Postlar", "Rejadagi postlar va joylash tarixi. Rejadagi post o'z vaqtida server tomonidan avtomatik joylanadi."],
     accounts: ["Instagram akkauntlar", "Statistika to'g'ridan-to'g'ri Instagram API'dan olinadi."],
@@ -168,6 +169,7 @@
     autopilot_created: ["agent", "spark"], autopilot_failed: ["warn", "alert"], autopilot_stopped: ["bad", "alert"],
     autopilot_resumed: ["ok", "check"], autopilot_needs_niche: ["warn", "alert"], autopilot_reels_unavailable: ["warn", "alert"],
     insights_permission_missing: ["warn", "key"],
+    replies_sent: ["agent", "check"], replies_permission_missing: ["warn", "key"],
     command_done: ["agent", "spark"], plan_task_missed: ["warn", "alert"], plan_task_failed: ["bad", "alert"],
   };
   const WHO = { agent: "Agent", system: "Avtomatik", user: "Siz" };
@@ -919,6 +921,82 @@
         }) }) : null))))));
   }
 
+  // ---------- auto-replies ----------
+  const RP_KEYS = ["replies_comments", "replies_dms", "replies_per_hour", "replies_knowledge"];
+  const RP_STATUS = { replied: ["live", "Javob berildi"], needs_owner: ["warn", "Sizni kutmoqda"], skipped: ["", "O'tkazib yuborildi"], failed: ["bad", "Yuborilmadi"] };
+  let rpFilter = "";
+  document.querySelectorAll('input[name="rpFilter"]').forEach((r) => r.addEventListener("change", () => { rpFilter = r.value; loadReplyList(); }));
+  loaders.replies = async () => {
+    let s;
+    try { s = await api("/api/v1/replies/summary"); }
+    catch (e) { show("rpState", "error", e.message); return; }
+    const on = s.comments_on || s.dms_on;
+    const chan = [s.comments_on ? "izohlar" : null, s.dms_on ? "Direct'" : null].filter(Boolean).join(" va ");
+    const lines = [on ? `Agent ${chan}ga har 2 daqiqada javob yozadi · soatiga ko'pi bilan ${s.per_hour} ta.` : "Avtomatik javob o'chirilgan — pastdagi sozlamalarda yoqing."];
+    if (!s.knowledge_set) lines.push("Maslahat: «Agent biladigan ma'lumotlar»ga narx, manzil, ish vaqtini yozing — shunda agent ko'proq savolga o'zi javob beradi.");
+    $("rpState").replaceChildren(
+      el("div", { class: "ap-mode " + (on ? "on" : "off") }, el("span", { class: "dot" }), on ? "Ishlayapti" : "O'chirilgan"),
+      el("ul", { class: "ap-lines" }, ...lines.map((l) => el("li", { text: l }))),
+      ...Object.values(s.problems || {}).map((p) => msg("error", p)));
+    const t = s.today;
+    $("rpStats").replaceChildren(
+      kpi("Izohlarga javob · bugun", fmtNum(t.comments), s.comments_on ? "Yoqilgan" : "O'chirilgan"),
+      kpi("Direct javob · bugun", fmtNum(t.dms), s.dms_on ? "Yoqilgan" : "O'chirilgan"),
+      kpi("Sizni kutmoqda · bugun", fmtNum(t.needs_owner), t.needs_owner ? "Pastda «Sizni kutmoqda»" : "Hammasi javob oldi"),
+      kpi("Javoblar · 7 kun", fmtNum(s.week.replied), `${fmtNum(s.week.skipped)} ta spam/keraksiz o'tkazildi`));
+    $("navReplies").textContent = t.needs_owner ? String(t.needs_owner) : "";
+    loadReplyList();
+    if (isAdmin()) loadRpForm();
+  };
+  async function loadReplyList() {
+    const box = $("rpList");
+    const q = rpFilter === "dm" || rpFilter === "comment" ? `kind=${rpFilter}` : rpFilter ? `status=${rpFilter}` : "";
+    let items;
+    try { items = await api("/api/v1/replies?limit=60&" + q); }
+    catch (e) { box.replaceChildren(el("li", {}, msg("error", e.message))); return; }
+    if (!items.length) { box.replaceChildren(el("li", { class: "empty-li" }, empty("Hozircha bo'sh", "Kimdir izoh yoki Direct'ga yozsa, agent javobi shu yerda ko'rinadi."))); return; }
+    box.replaceChildren(...items.map((r) => {
+      const [cls, label] = RP_STATUS[r.status] || ["", r.status];
+      return el("li", { class: "rp-item" },
+        el("div", { class: "rp-top" },
+          el("span", { class: "fmt", text: r.kind === "dm" ? "Direct" : "Izoh" }),
+          el("b", { text: r.author ? "@" + r.author : "Foydalanuvchi" }),
+          el("span", { class: "status " + cls }, el("span", { class: "dot" }), label),
+          el("span", { class: "ago", title: fmtDate(r.at), text: ago(r.at) })),
+        el("div", { class: "rp-in", text: r.text }),
+        r.reply ? el("div", { class: "rp-out" }, el("span", { class: "muted", text: "Agent: " }), r.reply) : null,
+        r.reason && r.status !== "replied" ? el("div", { class: "rp-why", text: r.reason }) : null);
+    }));
+  }
+  async function loadRpForm() {
+    const form = $("rpForm");
+    try {
+      const data = await api("/api/v1/settings/keys");
+      form.replaceChildren(...data.fields.filter((f) => RP_KEYS.includes(f.key)).map((f) => {
+        let input;
+        if (f.choices) input = el("select", { "data-rp": f.key, id: "rp-" + f.key }, ...f.choices.map((c) => el("option", { value: c, text: c === "on" ? "Yoqilgan" : c === "off" ? "O'chirilgan" : c, selected: f.value === c ? "selected" : null })));
+        else if (f.key === "replies_knowledge") { input = el("textarea", { "data-rp": f.key, id: "rp-" + f.key, rows: "7", placeholder: "Masalan:\nNarx: oylik kurs 450 000 so'm\nManzil: Toshkent, Chilonzor 5\nIsh vaqti: 9:00–18:00\nTelefon: +998 ..." }); input.value = f.value || ""; }
+        else { input = el("input", { "data-rp": f.key, id: "rp-" + f.key, type: "text", inputmode: "numeric", autocomplete: "off" }); input.value = f.value || ""; }
+        input.dataset.original = f.value || "";
+        return el("div", { class: f.key === "replies_knowledge" ? "wide" : "" }, el("label", { for: "rp-" + f.key, text: f.label }), input, f.help ? el("div", { class: "help", text: f.help }) : null);
+      }));
+    } catch (e) { show("rpMsg", "error", e.message); }
+  }
+  $("rpSave").addEventListener("click", (ev) => busy(ev.target, "Saqlanmoqda…", async () => {
+    const values = {};
+    document.querySelectorAll("#rpForm [data-rp]").forEach((i) => {
+      const v = i.value.trim();
+      if (v !== i.dataset.original) values[i.dataset.rp] = v || null;
+    });
+    if (!Object.keys(values).length) { show("rpMsg", "info", "O'zgarish yo'q"); return; }
+    try { await api("/api/v1/settings/keys", { method: "PUT", body: { values } }); show("rpMsg", "success", "Saqlandi"); loaders.replies(); }
+    catch (e) { show("rpMsg", "error", e.message); }
+  }));
+  $("rpRunNow").addEventListener("click", (ev) => busy(ev.target, "Boshlanmoqda…", async () => {
+    try { await api("/api/v1/replies/run-now", { method: "POST" }); toast("success", "Agent yangi izoh va xabarlarni tekshirmoqda. Natija 1 daqiqada shu yerda chiqadi."); setTimeout(() => { if (!$("view-replies").classList.contains("hidden")) loaders.replies(); }, 45000); }
+    catch (e) { toast("error", e.message); }
+  }));
+
   // ---------- keys ----------
   const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
   loaders.keys = async () => {
@@ -1001,6 +1079,7 @@
     const list = [
       ["Boshqaruv", "sahifa", () => openView("overview")],
       ["Avtopilot", "sahifa", () => openView("autopilot")],
+      ["Javoblar — izoh va Direct", "sahifa", () => openView("replies")],
       ["Agent — yangi post", "sahifa", () => { openView("agent"); $("topic").focus(); }],
       ["Postlar va reja", "sahifa", () => openView("posts")],
       ["Instagram akkauntlar", "sahifa", () => openView("accounts")],

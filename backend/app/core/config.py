@@ -118,6 +118,13 @@ class Settings(BaseSettings):
     autopilot_min_quality: int = Field(default=70, ge=40, le=95)
     autopilot_interval_seconds: int = Field(default=60, ge=20, le=3600)
 
+    # ---- Auto-replies: the agent answers comments and Direct messages (services/replies.py) ----
+    replies_comments: Literal["off", "on"] = "on"
+    replies_dms: Literal["off", "on"] = "on"
+    replies_knowledge: str = ""  # facts the agent may use: prices, address, hours, links, FAQ
+    replies_per_hour: int = Field(default=30, ge=0, le=60)
+    replies_interval_seconds: int = Field(default=120, ge=30, le=3600)
+
     # ---- S3-compatible storage ----
     s3_endpoint_url: str = ""
     s3_bucket: str = ""

@@ -94,11 +94,22 @@ FIELDS: tuple[FieldSpec, ...] = (
               "autopilot", r"^\d{2,4}$", help="60–1440. Feed post va Reels orasida"),
     FieldSpec("autopilot_min_quality", "Sifat chegarasi (40–95)", False, "autopilot",
               r"^\d{2}$", help="Bundan past baho olgan kontent joylanmaydi"),
+    # ---- Auto-replies (Javoblar sahifasi) ----
+    FieldSpec("replies_comments", "Izohlarga avtomatik javob", False, "replies",
+              choices=("on", "off"), help="on = agent postlaringizdagi yangi izohlarga javob yozadi"),
+    FieldSpec("replies_dms", "Direct xabarlarga avtomatik javob", False, "replies",
+              choices=("on", "off"), help="on = agent Direct'ga yozganlarga javob beradi (24 soat ichida)"),
+    FieldSpec("replies_knowledge", "Agent biladigan ma'lumotlar", False, "replies",
+              r"^[^<>]{3,4000}$",
+              help="Narxlar, manzil, ish vaqti, telefon, ko'p beriladigan savollar. Agent faqat "
+                   "shularga tayanadi, bilmagan narsasini o'ylab topmaydi"),
+    FieldSpec("replies_per_hour", "Soatiga ko'pi bilan javob", False, "replies", r"^\d{1,2}$",
+              help="0–60. Spam deb hisoblanmaslik uchun chegara"),
 )
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
 _INT_RANGES = {"autopilot_posts_per_day": (0, 3), "autopilot_reels_per_day": (0, 2),
                "autopilot_stories_per_day": (0, 5), "autopilot_min_gap_minutes": (60, 1440),
-               "autopilot_min_quality": (40, 95)}
+               "autopilot_min_quality": (40, 95), "replies_per_hour": (0, 60)}
 _PREFIX = "rt."
 
 
@@ -217,7 +228,7 @@ def describe(base: Settings, overrides: dict[str, str]) -> list[dict[str, Any]]:
         if f.key in ("llm_provider", "claude_code_enabled") and env_val in ("auto", "off") \
                 and f.key not in overrides:
             env_val = ""
-        is_default = f.key not in overrides and f.group == "autopilot" \
+        is_default = f.key not in overrides and f.group in ("autopilot", "replies") \
             and env_val == str(Settings.model_fields[f.key].default)
         source = "site" if f.key in overrides else (
             "default" if is_default else ("env" if env_val else None))
