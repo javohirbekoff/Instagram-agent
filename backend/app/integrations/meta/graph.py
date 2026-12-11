@@ -261,6 +261,61 @@ class MetaGraph:
         return {k: float(data[k]) for k in ("like_count", "comments_count")
                 if isinstance(data.get(k), int | float)}
 
+    async def account_insights(self, ig_user_id: str, *, since: int, until: int
+                               ) -> dict[str, float]:
+        """Account totals for [since, until) (unix seconds, at most 30 days). Metrics Meta does
+        not return for this account are skipped; nothing is estimated."""
+        metrics = ["reach", "views", "profile_views", "accounts_engaged", "total_interactions",
+                   "likes", "comments", "saves", "shares", "website_clicks"]
+        out: dict[str, float] = {}
+
+        def parse(payload: dict[str, Any]) -> None:
+            for row in payload.get("data", []):
+                value = (row.get("total_value") or {}).get("value")
+                if row.get("name") and isinstance(value, int | float):
+                    out[str(row["name"])] = float(value)
+
+        try:
+            parse(await self.get(f"{ig_user_id}/insights", metric=",".join(metrics),
+                                 period="day", metric_type="total_value", since=since,
+                                 until=until))
+            return out
+        except MetaTokenInvalid:
+            raise
+        except MetaError as exc:
+            if exc.retryable:
+                raise
+        for metric in metrics:  # one unsupported metric fails the whole request: go one by one
+            try:
+                parse(await self.get(f"{ig_user_id}/insights", metric=metric, period="day",
+                                     metric_type="total_value", since=since, until=until))
+            except MetaTokenInvalid:
+                raise
+            except MetaError as exc:
+                if exc.retryable:
+                    raise
+        return out
+
+    async def reach_series(self, ig_user_id: str, *, since: int, until: int
+                           ) -> list[tuple[str, float]]:
+        """Daily account reach as [(ISO end_time, value)], empty if Meta does not offer it."""
+        try:
+            data = await self.get(f"{ig_user_id}/insights", metric="reach", period="day",
+                                  since=since, until=until)
+        except MetaTokenInvalid:
+            raise
+        except MetaError:
+            return []
+        rows = (data.get("data") or [{}])[0].get("values") or []
+        return [(str(r.get("end_time")), float(r["value"])) for r in rows
+                if isinstance(r.get("value"), int | float)]
+
+    async def recent_media(self, ig_user_id: str, limit: int = 12) -> list[dict[str, Any]]:
+        data = await self.get(f"{ig_user_id}/media",
+                              fields="id,caption,media_type,media_product_type,timestamp,"
+                                     "permalink,like_count,comments_count", limit=limit)
+        return list(data.get("data") or [])
+
     async def biography(self, ig_user_id: str) -> str:
         try:
             data = await self.get(ig_user_id, fields="biography,name")

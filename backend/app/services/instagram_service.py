@@ -457,7 +457,7 @@ async def upcoming_posts(db: AsyncSession, limit: int = 100) -> list[dict[str, A
     return [{
         "id": str(sp.id), "status": sp.status, "username": acc.username,
         "caption": _display_caption(v, item), "scheduled_at": sp.scheduled_at.isoformat(),
-        "format": item.format, "autopilot": item.subtype == "autopilot",
+        "format": item.format, "autopilot": item.subtype in ("autopilot", "plan"),
         "attempts": sp.attempts,
         "next_attempt_at": sp.next_attempt_at.isoformat() if sp.next_attempt_at else None,
         "error": (sp.last_error or {}).get("message"),
@@ -526,7 +526,7 @@ async def recent_posts(db: AsyncSession, limit: int = 30) -> list[dict[str, Any]
     return [{
         "id": str(sp.id), "status": sp.status, "username": acc.username,
         "caption": _display_caption(v, item), "created_at": sp.created_at.isoformat(),
-        "format": item.format, "autopilot": item.subtype == "autopilot",
+        "format": item.format, "autopilot": item.subtype in ("autopilot", "plan"),
         "scheduled_at": sp.scheduled_at.isoformat(),
         "permalink": pp.permalink if pp else None, "ig_media_id": pp.ig_media_id if pp else None,
         "error": (sp.last_error or {}).get("message"),

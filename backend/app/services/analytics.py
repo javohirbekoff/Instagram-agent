@@ -25,6 +25,7 @@ from app.integrations.meta.graph import MetaError, MetaGraph, MetaPermissionErro
 from app.models import (
     ActivityLog,
     ContentItem,
+    InstagramAccount,
     InstagramInsight,
     PublishedPost,
     ScheduledPost,
@@ -176,7 +177,7 @@ async def performance(db: AsyncSession, account_id: uuid.UUID | None = None, *,
         m = metrics.get(p.id, {})
         row = {
             "id": str(p.id), "format": item.format, "topic": item.topic[:160],
-            "autopilot": item.subtype == "autopilot",
+            "autopilot": item.subtype in ("autopilot", "plan"),
             "hook": (item.qc_report or {}).get("hook_key"),
             "published_at": p.published_at.isoformat(), "permalink": p.permalink,
             "reach": m.get("reach"), "views": m.get("views"),
@@ -220,4 +221,71 @@ def performance_prompt(perf: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["METRICS", "collect_insights", "performance", "performance_prompt"]
+def best_hours(posts: list[dict[str, Any]], tz: str = "Asia/Tashkent") -> list[dict[str, Any]]:
+    """Average engagement by local publishing hour, from our measured posts only."""
+    from zoneinfo import ZoneInfo
+
+    buckets: dict[int, list[float]] = defaultdict(list)
+    for p in posts:
+        if p.get("engagement_rate") is None:
+            continue
+        hour = datetime.fromisoformat(p["published_at"]).astimezone(ZoneInfo(tz)).hour
+        buckets[hour].append(float(p["engagement_rate"]))
+    rows = [{"hour": h, "posts": len(v), "avg_engagement_rate": round(sum(v) / len(v), 2)}
+            for h, v in buckets.items()]
+    return sorted(rows, key=lambda r: (r["avg_engagement_rate"], r["posts"]), reverse=True)
+
+
+async def account_overview(db: AsyncSession, settings: Settings, *, days: int = 7,
+                           redis: Any = None) -> dict[str, Any]:
+    """Dashboard numbers: profile + account insights (live from Instagram, cached 15 min)
+    + our per-post performance. Every number is real; unavailable ones are None."""
+    import json
+
+    from app.services.instagram_service import graph_for_account
+
+    days = 30 if days > 7 else 7
+    account = (await db.execute(select(InstagramAccount).where(
+        InstagramAccount.status != "disconnected").order_by(InstagramAccount.created_at))
+    ).scalars().first()
+    perf = await performance(db, account.id if account else None, days=max(days, 30))
+    out: dict[str, Any] = {
+        "days": days, "account": None, "insights": {}, "reach_series": [], "errors": [],
+        "performance": perf, "best_hours": best_hours(perf["posts"], settings.timezone),
+    }
+    if account is None:
+        return out
+    cache_key = f"analytics:overview:{account.id}:{days}"
+    if redis is not None:
+        cached = await redis.get(cache_key)
+        if cached:
+            live = json.loads(cached)
+            out.update(live)
+            return out
+    live: dict[str, Any] = {"account": {"username": account.username}, "insights": {},
+                            "reach_series": [], "errors": []}
+    try:
+        _acc, graph = await graph_for_account(db, settings, account.id)
+        info = await graph.account_info(account.ig_user_id)
+        live["account"].update({k: info.get(k) for k in (
+            "name", "followers_count", "media_count", "profile_picture_url")})
+        until = int(now_utc().timestamp())
+        since = until - days * 86400
+        try:
+            live["insights"] = await graph.account_insights(account.ig_user_id, since=since,
+                                                            until=until)
+        except MetaPermissionError:
+            live["errors"].append("Akkaunt statistikasi uchun instagram_manage_insights ruxsati "
+                                  "kerak")
+        live["reach_series"] = await graph.reach_series(account.ig_user_id, since=since,
+                                                        until=until)
+    except AppError as exc:
+        live["errors"].append(exc.message)
+    if redis is not None and not live["errors"]:
+        await redis.set(cache_key, json.dumps(live), ex=900)
+    out.update(live)
+    return out
+
+
+__all__ = ["METRICS", "account_overview", "best_hours", "collect_insights", "performance",
+           "performance_prompt"]

@@ -168,6 +168,7 @@
     autopilot_created: ["agent", "spark"], autopilot_failed: ["warn", "alert"], autopilot_stopped: ["bad", "alert"],
     autopilot_resumed: ["ok", "check"], autopilot_needs_niche: ["warn", "alert"], autopilot_reels_unavailable: ["warn", "alert"],
     insights_permission_missing: ["warn", "key"],
+    command_done: ["agent", "spark"], plan_task_missed: ["warn", "alert"], plan_task_failed: ["bad", "alert"],
   };
   const WHO = { agent: "Agent", system: "Avtomatik", user: "Siz" };
   function ago(iso) {
@@ -212,6 +213,7 @@
     renderQueue(queue, sched);
     renderFeed(feed);
     renderIntegrations(integ);
+    loadAnalytics();
   };
 
   function renderHero(integ, hasAcc) {
@@ -655,6 +657,7 @@
     $("apToday").replaceChildren(cell("Postlar", "image_post"), cell("Reels", "reel"), cell("Story", "story"),
       kpi("Tahlil qilingan", fmtNum(allMeasured), "So'nggi 30 kun"));
     renderPerf(st.performance);
+    loadPlanList();
     if (isAdmin()) loadApForm();
   };
   function renderPerf(perf) {
@@ -709,6 +712,212 @@
     try { await api("/api/v1/autopilot/resume", { method: "POST" }); toast("success", "Avtopilot davom etmoqda"); loaders.autopilot(); }
     catch (e) { toast("error", e.message); }
   }));
+
+  // ---------- agent commands ----------
+  const FMT_LONG = { image_post: "Post", reel: "Reels", story: "Story" };
+  const fmtLocal = (iso) => new Date(iso).toLocaleString("uz-UZ", { timeZone: TZ, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  let cmdPoll = null;
+  document.querySelectorAll("#cmdChips [data-cmd]").forEach((c) => c.addEventListener("click", () => {
+    $("cmdIn").value = c.dataset.cmd; $("cmdIn").focus();
+  }));
+  $("cmdIn").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("cmdSend").click(); } });
+  $("cmdSend").addEventListener("click", async () => {
+    const text = $("cmdIn").value.trim();
+    if (text.length < 3) { show("cmdOut", "error", "Buyruqni yozing (kamida 3 belgi)."); $("cmdIn").focus(); return; }
+    const btn = $("cmdSend");
+    btn.disabled = true;
+    $("cmdOut").replaceChildren(el("div", { class: "cmd-run" }, el("span", { class: "spin", "aria-hidden": "true" }),
+      el("div", {}, el("b", { text: "Agent buyruqni tahlil qilmoqda…" }), el("div", { class: "muted", text: "Odatda 20–90 soniya. Sahifani yopsangiz ham ish davom etadi." }))));
+    try {
+      const { job_id } = await api("/api/v1/agent/command", { method: "POST", body: { command: text } });
+      watchJob(job_id, btn);
+    } catch (e) { btn.disabled = false; show("cmdOut", "error", e.message); }
+  });
+  function watchJob(id, btn) {
+    clearTimeout(cmdPoll);
+    const started = Date.now();
+    const tick = async () => {
+      let job;
+      try { job = await api(`/api/v1/agent/command/${encodeURIComponent(id)}`); }
+      catch (e) { if (Date.now() - started > 600000) { btn.disabled = false; show("cmdOut", "error", e.message); return; } cmdPoll = setTimeout(tick, 4000); return; }
+      if (job.status === "running") {
+        if (Date.now() - started > 600000) { btn.disabled = false; show("cmdOut", "error", "Juda uzoq davom etdi. «Oldingi buyruqlar»dan natijani keyinroq ko'ring."); return; }
+        cmdPoll = setTimeout(tick, 3000); return;
+      }
+      btn.disabled = false;
+      if (job.status === "failed") { show("cmdOut", "error", "Buyruq bajarilmadi: " + (job.error || "noma'lum xato")); return; }
+      renderCmdResult(job.result);
+      toast("success", "Buyruq bajarildi");
+      if (job.result.tasks && job.result.tasks.length) loadPlanList();
+      if (job.result.report) loadAnalytics();
+    };
+    tick();
+  }
+  function renderCmdResult(r) {
+    const parts = [el("div", { class: "cmd-sum" }, el("b", { text: "Agent: " }), r.summary)];
+    if (r.tasks && r.tasks.length) {
+      parts.push(el("div", { class: "an-title", text: `Rejalashtirildi — ${r.tasks.length} ta vazifa` }),
+        el("ul", { class: "cmd-tasks" }, ...r.tasks.slice(0, 40).map((t) => el("li", {},
+          el("span", { class: "fmt", text: FMT_LONG[t.format] || t.format }), " ",
+          el("span", { class: "mono nowrap", text: fmtLocal(t.at) }), " — ", t.topic))),
+        r.tasks.length > 40 ? el("div", { class: "muted", text: `…va yana ${r.tasks.length - 40} ta (Avtopilot bo'limida to'liq ro'yxat)` }) : null,
+        el("div", { class: "muted", text: "Har bir vazifa vaqtidan ~1 soat oldin tayyorlanadi, sifat tekshiriladi va o'z vaqtida joylanadi." }));
+    }
+    if (r.settings && r.settings.length) parts.push(msg("success", "Sozlamalar yangilandi: " + r.settings.join(", ")));
+    if (r.notes && r.notes.length) parts.push(msg("info", "Eslatmalar:", el("ul", {}, ...r.notes.map((n) => el("li", { text: n })))));
+    if (r.questions && r.questions.length) parts.push(msg("info", "Agent aniqlashtirmoqchi:", el("ul", {}, ...r.questions.map((q) => el("li", { text: q })))));
+    if (r.report) {
+      const rep = r.report;
+      parts.push(el("div", { class: "an-title", text: `Statistika tahlili — oxirgi ${rep.days} kun` }));
+      const ins = (rep.stats && rep.stats.insights) || {};
+      const cells = [["Qamrov", ins.reach], ["Ko'rishlar", ins.views], ["Profil tashriflari", ins.profile_views], ["Faol foydalanuvchilar", ins.accounts_engaged], ["Reaksiyalar", ins.total_interactions]]
+        .filter(([, v]) => typeof v === "number");
+      if (cells.length) parts.push(el("div", { class: "an-kpis" }, ...cells.map(([l, v]) => el("div", { class: "an-kpi" }, el("div", { class: "l", text: l }), el("div", { class: "v", text: fmtNum(v) })))));
+      parts.push(el("p", { class: "cmd-analysis", text: rep.analysis }));
+      if (rep.recommendations && rep.recommendations.length) parts.push(el("div", { class: "an-title", text: "Tavsiyalar" }), el("ol", { class: "cmd-tasks" }, ...rep.recommendations.map((x) => el("li", { text: x }))));
+    }
+    if (!r.tasks.length && !r.report && !(r.settings && r.settings.length) && !(r.questions && r.questions.length)) parts.push(msg("info", "Buyruqdan bajariladigan vazifa topilmadi. Aniqroq yozing: nima, qachon (sana va soat), qaysi format."));
+    $("cmdOut").replaceChildren(el("div", { class: "cmd-res" }, ...parts));
+  }
+  $("cmdHistBtn").addEventListener("click", async (ev) => busy(ev.target, "…", async () => {
+    try {
+      const items = await api("/api/v1/agent/commands");
+      if (!items.length) { show("cmdOut", "info", "Hali buyruq berilmagan."); return; }
+      $("cmdOut").replaceChildren(el("div", { class: "cmd-res" }, el("div", { class: "an-title", text: "Oldingi buyruqlar" }),
+        el("ul", { class: "cmd-hist" }, ...items.map((h) => el("li", {},
+          el("button", { class: "btn link", type: "button", text: h.command || "—", onclick: () => openJob(h.id) }),
+          el("span", { class: "muted", text: ` · ${h.status === "done" ? "bajarildi" : h.status === "failed" ? "xato" : "ishlanmoqda"}${h.finished_at ? " · " + fmtDate(h.finished_at) : ""}` }))))));
+    } catch (e) { show("cmdOut", "error", e.message); }
+  }));
+  async function openJob(id) {
+    try {
+      const job = await api(`/api/v1/agent/command/${encodeURIComponent(id)}`);
+      if (job.status === "done") renderCmdResult(job.result);
+      else if (job.status === "failed") show("cmdOut", "error", "Buyruq bajarilmadi: " + (job.error || ""));
+      else { $("cmdSend").disabled = true; watchJob(id, $("cmdSend")); }
+    } catch (e) { show("cmdOut", "error", e.message); }
+  }
+
+  // ---------- analytics dashboard ----------
+  let anRange = 7;
+  document.querySelectorAll('input[name="anRange"]').forEach((r) => r.addEventListener("change", () => { anRange = Number(r.value); loadAnalytics(); }));
+  const KPI_DEF = [
+    ["reach", "Qamrov", "Postlaringizni ko'rgan noyob akkauntlar"],
+    ["views", "Ko'rishlar", "Barcha ko'rishlar soni"],
+    ["profile_views", "Profil tashriflari", "Profilingizni ochganlar"],
+    ["accounts_engaged", "Faol auditoriya", "Like, izoh, saqlash qilganlar"],
+    ["total_interactions", "Reaksiyalar", "Like + izoh + saqlash + ulashish"],
+    ["follows", "Obunachilar", "Hozirgi obunachilar soni"],
+  ];
+  async function loadAnalytics() {
+    const k = $("anKpis");
+    if (!k) return;
+    k.replaceChildren(...KPI_DEF.map(([, l]) => el("div", { class: "an-kpi" }, el("div", { class: "l", text: l }), el("div", { class: "v" }, skel()))));
+    $("anErr").replaceChildren();
+    let ov;
+    try { ov = await api(`/api/v1/analytics/overview?days=${anRange}`); }
+    catch (e) { k.replaceChildren(); show("anErr", "error", "Statistika olinmadi: " + e.message); return; }
+    const ins = ov.insights || {};
+    const acc = ov.account || {};
+    $("anSub").textContent = acc.username ? `@${acc.username} · oxirgi ${ov.days} kun` : `oxirgi ${ov.days} kun`;
+    k.replaceChildren(...KPI_DEF.map(([key, l, h]) => {
+      const v = key === "follows" ? acc.followers_count : ins[key];
+      return el("div", { class: "an-kpi", title: h }, el("div", { class: "l", text: l }), el("div", { class: "v", text: typeof v === "number" ? fmtNum(Math.round(v)) : "—" }), el("div", { class: "h", text: h }));
+    }));
+    renderReach(ov.reach_series || []);
+    renderFormats((ov.performance && ov.performance.formats) || {});
+    renderHours(ov.best_hours || []);
+    renderTop(ov.performance || { posts: [] });
+    if (ov.errors && ov.errors.length) show("anErr", "info", "Ba'zi ma'lumotlar olinmadi:", el("ul", {}, ...ov.errors.map((x) => el("li", { text: x }))));
+  }
+  function renderReach(series) {
+    const box = $("anReach");
+    const pts = series.map(([d, v]) => [d, Number(v) || 0]);
+    if (pts.length < 2) { box.replaceChildren(empty("Ma'lumot yetarli emas", "Instagram kunlik qamrovni bermadi yoki akkaunt yangi.")); return; }
+    const W = Math.max(box.clientWidth, 300), H = 180, L = 36, B = 20, T = 10, ph = H - B - T;
+    const max = Math.max(1, ...pts.map((p) => p[1]));
+    const step = (W - L - 6) / (pts.length - 1);
+    const xy = pts.map(([, v], i) => [L + i * step, T + ph - (v / max) * ph]);
+    const line = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Kunlik qamrov grafigi" });
+    for (const t of [0, max / 2, max]) {
+      const y = T + ph - (t / max) * ph;
+      g.append(svg("line", { class: t ? "gl" : "base", x1: L, x2: W, y1: y, y2: y }), svg("text", { class: "yl", x: L - 6, y: y + 4, "text-anchor": "end" }, t >= 1000 ? (t / 1000).toFixed(1) + "k" : Math.round(t)));
+    }
+    g.append(svg("path", { class: "area", d: `${line} L${xy[xy.length - 1][0]},${T + ph} L${L},${T + ph} Z` }), svg("path", { class: "line", d: line }));
+    const tip = el("div", { class: "tip hidden" });
+    const every = Math.ceil(pts.length / 7);
+    pts.forEach(([d, v], i) => {
+      const [x, y] = xy[i];
+      const day = new Date(d);
+      if (i % every === 0 || i === pts.length - 1) g.append(svg("text", { class: "xl", x, y: H - 4, "text-anchor": i === 0 ? "start" : i === pts.length - 1 ? "end" : "middle" }, day.toLocaleDateString("uz-UZ", { timeZone: TZ, day: "2-digit", month: "2-digit" })));
+      const hit = svg("rect", { class: "hit", x: x - step / 2, y: T, width: Math.max(step, 6), height: ph, fill: "transparent" });
+      const dot = svg("circle", { class: "dot", cx: x, cy: y, r: 3.5 });
+      hit.addEventListener("mouseenter", () => {
+        tip.replaceChildren(el("b", { text: fmtNum(Math.round(v)) }), " qamrov · " + day.toLocaleDateString("uz-UZ", { timeZone: TZ, day: "numeric", month: "long" }));
+        tip.style.left = `${(x / W) * 100}%`; tip.style.top = `${(y / H) * 100}%`; tip.classList.remove("hidden"); dot.classList.add("on");
+      });
+      hit.addEventListener("mouseleave", () => { tip.classList.add("hidden"); dot.classList.remove("on"); });
+      g.append(dot, hit);
+    });
+    box.replaceChildren(g, tip);
+  }
+  function hbars(rows) {
+    const max = Math.max(1, ...rows.map((r) => r.value));
+    return el("div", { class: "hbars" }, ...rows.map((r) => el("div", { class: "hbar" },
+      el("span", { class: "k", text: r.label }),
+      el("span", { class: "track" }, el("i", { style: `width:${Math.max(2, (r.value / max) * 100)}%` })),
+      el("span", { class: "v mono", text: r.text }))));
+  }
+  function renderFormats(formats) {
+    const rows = Object.entries(formats).filter(([, f]) => f.count).map(([k, f]) => ({
+      label: FMT_LONG[k] || k, value: f.avg_reach || 0,
+      text: f.measured ? `${fmtNum(f.avg_reach || 0)} qamrov · ${f.avg_engagement_rate ?? 0}% ER · ${f.count} ta` : `${f.count} ta · o'lchanmoqda`,
+    }));
+    $("anFormats").replaceChildren(rows.length ? hbars(rows) : el("div", { class: "muted", text: "Agent joylagan postlar o'lchangach ko'rinadi (30 kun)." }));
+  }
+  function renderHours(hours) {
+    const rows = hours.slice(0, 5).map((h) => ({ label: `${String(h.hour).padStart(2, "0")}:00`, value: h.avg_engagement_rate, text: `${h.avg_engagement_rate}% ER · ${h.posts} ta` }));
+    $("anHours").replaceChildren(rows.length ? hbars(rows) : el("div", { class: "muted", text: "Kamida bir nechta post o'lchangach aniqlanadi." }));
+  }
+  function renderTop(perf) {
+    const posts = (perf.posts || []).filter((p) => p.reach !== null && p.reach !== undefined);
+    if (!posts.length) { $("anTop").replaceChildren(); return; }
+    const ranked = [...posts].sort((a, b) => (b.engagement_rate || 0) - (a.engagement_rate || 0)).slice(0, 8);
+    const n = (v) => (v === null || v === undefined ? "—" : fmtNum(Math.round(v)));
+    $("anTop").replaceChildren(el("div", { class: "an-title pad", text: "Eng yaxshi postlar (30 kun)" }), el("table", {},
+      el("thead", {}, el("tr", {}, ...["Sana", "Mavzu", "Qamrov", "Like", "Izoh", "Saqlash", "Ulashish", "ER", ""].map((t) => el("th", { text: t })))),
+      el("tbody", {}, ...ranked.map((p) => el("tr", {},
+        el("td", { class: "nowrap mono", text: fmtDate(p.published_at) }),
+        el("td", { class: "cap" }, el("span", { class: "fmt", text: FMT_LONG[p.format] || p.format }), " ", p.topic),
+        el("td", { class: "nowrap mono", text: n(p.reach) }), el("td", { class: "nowrap mono", text: n(p.likes) }),
+        el("td", { class: "nowrap mono", text: n(p.comments) }), el("td", { class: "nowrap mono", text: n(p.saved) }),
+        el("td", { class: "nowrap mono", text: n(p.shares) }),
+        el("td", { class: "nowrap mono", text: p.engagement_rate === null ? "—" : p.engagement_rate + "%" }),
+        el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
+  }
+
+  // ---------- command plan list ----------
+  async function loadPlanList() {
+    const box = $("planList");
+    if (!box) return;
+    let items;
+    try { items = await api("/api/v1/agent/plan"); }
+    catch (e) { box.replaceChildren(msg("error", e.message)); return; }
+    $("planCount").textContent = items.length ? `${items.length} ta vazifa kutmoqda` : "";
+    if (!items.length) { box.replaceChildren(empty("Reja bo'sh", "Bosh sahifadagi «Agentga buyruq» oynasiga reja yozing — masalan, «30 kunlik reja tuz».")); return; }
+    box.replaceChildren(el("table", {},
+      el("thead", {}, el("tr", {}, el("th", { text: "Vaqt (Toshkent)" }), el("th", { text: "Format" }), el("th", { text: "Mavzu" }), el("th", { text: "" }))),
+      el("tbody", {}, ...items.map((t) => el("tr", {},
+        el("td", { class: "nowrap mono", text: t.at ? fmtLocal(t.at) : "—" }),
+        el("td", {}, el("span", { class: "fmt", text: FMT_LONG[t.format] || t.format })),
+        el("td", { class: "cap", text: t.topic }),
+        el("td", { class: "nowrap" }, isAdmin() ? el("button", { class: "btn sm danger", type: "button", text: "Bekor qilish", onclick: (ev) => busy(ev.target, "…", async () => {
+          if (!confirm("Bu vazifa bekor qilinsinmi?")) return;
+          try { await api(`/api/v1/agent/plan/${t.id}/cancel`, { method: "POST" }); toast("success", "Vazifa bekor qilindi"); loadPlanList(); }
+          catch (e) { toast("error", e.message); }
+        }) }) : null))))));
+  }
 
   // ---------- keys ----------
   const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
