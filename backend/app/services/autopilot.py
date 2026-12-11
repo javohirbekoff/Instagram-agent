@@ -213,6 +213,9 @@ class IdeaOut(BaseModel):
     angle: str = Field(min_length=5, max_length=500)
     goal: str = Field(min_length=2, max_length=120)
     label: str = Field(min_length=2, max_length=30, description="2-3 word category tag")
+    visual: str = Field(default="", max_length=600,
+                        description="ENGLISH description of one photo/video scene that fits the "
+                                    "post (people, place, objects, mood). No text in the scene.")
 
 
 class ReviewOut(BaseModel):
@@ -241,7 +244,8 @@ def idea_prompt(cfg: AutopilotConfig, niche: str, fmt: str, recent: list[str], p
         "Rules: a topic that is genuinely useful for this audience; it must NOT repeat or closely "
         "resemble any recent topic below; no invented statistics, prices, discounts, "
         "testimonials or promises; nothing about banned topics, politics or religion. "
-        "Write topic, angle and label in the content language.\n\n"
+        "Write topic, angle and label in the content language; write visual in English (a "
+        "realistic, attractive scene for the photo or video, no text or logos in it).\n\n"
         f"RECENT TOPICS (do not repeat):\n{avoid}\n\n"
         f"PERFORMANCE DATA (real Instagram insights):\n{perf or '(no data yet)'}\n{extra}"
     )
@@ -481,26 +485,88 @@ def assemble_caption(gen: GeneratedPost) -> tuple[str, list[str]]:
     return full[:2200], [h for h in dict.fromkeys(gen.draft.hashtags)][:30]
 
 
-async def render_media(c: Candidate, *, username: str) -> tuple[bytes, str, str, dict[str, Any]]:
-    """Returns (bytes, mime, kind, meta)."""
+def visual_prompt(c: Candidate, *, niche: str, video: bool) -> str:
+    """Prompt for the AI photo/clip. The hook text is added later by us (AI models misspell
+    Uzbek), so the scene itself must contain no text at all."""
+    scene = (c.idea.visual or "").strip() or f"A scene that illustrates: {c.idea.topic}"
+    kind = ("a vertical 9:16 Instagram Reels video clip, smooth cinematic camera movement, "
+            "natural motion, no one talking to the camera" if video else
+            "a vertical Instagram photo")
+    return (f"Create {kind}. Scene: {scene}. Topic: {c.idea.topic}. Account theme: {niche}. "
+            "Style: photorealistic, modern, authentic, natural light, rich but natural colours, "
+            "sharp focus, professional quality. Keep the lower third calm and uncluttered. "
+            "Absolutely no text, letters, numbers, captions, subtitles, logos or watermarks.")[:1800]
+
+
+async def _ai_used_today(db: AsyncSession, account_id: uuid.UUID, tz: str) -> dict[str, int]:
+    start = datetime.combine(now_utc().astimezone(ZoneInfo(tz)).date(), time.min,
+                             tzinfo=ZoneInfo(tz))
+    rows = await db.execute(select(MediaAsset.source, func.count()).where(
+        MediaAsset.instagram_account_id == account_id, MediaAsset.created_at >= start,
+        MediaAsset.source.in_(("generated_image", "generated_video"))).group_by(MediaAsset.source))
+    return {src: int(n) for src, n in rows}
+
+
+async def render_media(c: Candidate, *, username: str, settings: Settings | None = None,
+                       ai_left: dict[str, int] | None = None, niche: str = ""
+                       ) -> tuple[bytes, str, str, dict[str, Any]]:
+    """Returns (bytes, mime, kind, meta). With AI media switched on (and budget left) the
+    background is an AI photo / clip; any AI failure falls back to the designed cards, so a
+    post is never lost because an image API is down. meta["source"] says which one was used."""
+    from app.integrations import media_ai
+
     d = c.post.draft
     seed = f"{username}|{c.idea.topic}"
     footer = f"@{username}"
+    ai_on = settings is not None and str(settings.ai_media) == "on"
+    left = ai_left or {}
+    ai_error: str | None = None
+    if ai_on and c.format in ("image_post", "story") and left.get("image", 0) > 0 \
+            and media_ai.image_provider(settings) is not None:  # type: ignore[arg-type]
+        try:
+            gen = await media_ai.generate_image(
+                settings, visual_prompt(c, niche=niche, video=False),  # type: ignore[arg-type]
+                aspect="9:16" if c.format == "story" else "4:5")
+            story = c.format == "story"
+            card = mr.CardText(d.hook_text, (d.key_points[0],) if story and d.key_points else (),
+                               c.idea.label, footer)
+            data = await asyncio.to_thread(mr.render_photo_card, gen.data, card, seed=seed,
+                                           story=story)
+            return data, "image/jpeg", "image", {
+                "width": 1080, "height": 1920 if story else 1350, "source": "generated_image",
+                "provider": f"{gen.provider}:{gen.model}"}
+        except AppError as exc:
+            ai_error = exc.message
+    if ai_on and c.format == "reel" and left.get("video", 0) > 0 \
+            and media_ai.video_ready(settings):  # type: ignore[arg-type]
+        try:
+            gen = await media_ai.generate_video(
+                settings, visual_prompt(c, niche=niche, video=True))  # type: ignore[arg-type]
+            video = await mr.render_clip_reel(gen.data, mr.CardText(d.hook_text, (), c.idea.label),
+                                              seed=seed)
+            return video.data, "video/mp4", "video", {
+                "width": video.width, "height": video.height, "duration_ms": video.duration_ms,
+                "source": "generated_video", "provider": f"{gen.provider}:{gen.model}"}
+        except AppError as exc:
+            ai_error = exc.message
+    meta: dict[str, Any] = {"source": "rendered", "provider": "autopilot"}
+    if ai_error:
+        meta["ai_error"] = ai_error[:300]
     if c.format == "image_post":
         data = await asyncio.to_thread(mr.render_feed_image, mr.CardText(
             d.hook_text, tuple(d.key_points[:4]), c.idea.label, footer), seed=seed)
-        return data, "image/jpeg", "image", {"width": 1080, "height": 1350}
+        return data, "image/jpeg", "image", {"width": 1080, "height": 1350, **meta}
     if c.format == "story":
         point = (d.key_points[0],) if d.key_points else ()
         data = await asyncio.to_thread(mr.render_story_image, mr.CardText(
             d.hook_text, point, c.idea.label, footer), seed=seed)
-        return data, "image/jpeg", "image", {"width": 1080, "height": 1920}
+        return data, "image/jpeg", "image", {"width": 1080, "height": 1920, **meta}
     scenes = [mr.CardText(d.hook_text, (), c.idea.label)]
     scenes += [mr.CardText(p) for p in d.key_points[:5]]
     scenes.append(mr.CardText(d.cta[:120], (), "", footer))
     video = await mr.render_reel(scenes[:8], seed=seed)
     return video.data, "video/mp4", "video", {"width": video.width, "height": video.height,
-                                              "duration_ms": video.duration_ms}
+                                              "duration_ms": video.duration_ms, **meta}
 
 
 async def queue_candidate(db: AsyncSession, settings: Settings, account: InstagramAccount,
@@ -508,7 +574,12 @@ async def queue_candidate(db: AsyncSession, settings: Settings, account: Instagr
                           item: ContentItem | None = None) -> ScheduledPost:
     from app.services.instagram_service import _storage
 
-    data, mime, kind, meta = await render_media(c, username=account.username)
+    used = await _ai_used_today(db, account.id, settings.timezone or "Asia/Tashkent")
+    ai_left = {"image": int(settings.ai_images_per_day) - used.get("generated_image", 0),
+               "video": int(settings.ai_videos_per_day) - used.get("generated_video", 0)}
+    data, mime, kind, meta = await render_media(c, username=account.username, settings=settings,
+                                                ai_left=ai_left,
+                                                niche=config_from(settings).niche or c.brief.audience or "")
     sha = hashlib.sha256(data).hexdigest()
     ext = "mp4" if kind == "video" else "jpg"
     key = f"instagram/{account.id}/{now_utc():%Y/%m}/ap-{uuid.uuid4().hex}.{ext}"
@@ -527,7 +598,8 @@ async def queue_candidate(db: AsyncSession, settings: Settings, account: Instagr
     item.qc_report = {"hook_key": c.post.selected_hook_key, "hook_score": c.post.top_hooks[0]["score"]
                    if c.post.top_hooks else None, "review_score": c.review.score,
                    "review_problems": c.review.problems, "issues": c.issues,
-                   "angle": c.idea.angle, "provider": c.post.provider, "model": c.post.model}
+                   "angle": c.idea.angle, "provider": c.post.provider, "model": c.post.model,
+                   "media_source": meta["source"], "media_error": meta.get("ai_error")}
     await db.flush()
     variant = ContentVariant(
         content_item_id=item.id, version=1, caption=caption, hashtags=hashtags, cta=d.cta,
@@ -539,11 +611,13 @@ async def queue_candidate(db: AsyncSession, settings: Settings, account: Instagr
     await db.flush()
     item.selected_variant_id = variant.id
     db.add(MediaAsset(instagram_account_id=account.id, content_item_id=item.id, kind=kind,
-                      source="rendered", storage_key=key, mime_type=mime, size_bytes=len(data),
+                      source=meta["source"], storage_key=key, mime_type=mime,
+                      size_bytes=len(data),
                       width=meta.get("width"), height=meta.get("height"),
                       duration_ms=meta.get("duration_ms"), sha256=sha, status="ready",
-                      provider="autopilot",
-                      meta={"alt_text": d.alt_text, "ai_generated": False}))
+                      provider=meta["provider"][:64],
+                      meta={"alt_text": d.alt_text,
+                            "ai_generated": meta["source"] != "rendered"}))
     sp = ScheduledPost(
         content_item_id=item.id, variant_id=variant.id, instagram_account_id=account.id,
         scheduled_at=when, status="scheduled",
@@ -858,7 +932,29 @@ async def status(db: AsyncSession, settings: Settings) -> dict[str, Any]:
         "last_error": state.get("last_error"), "last_error_at": state.get("last_error_at"),
         "last_success_at": state.get("last_success_at"),
         "performance": await analytics.performance(db, acc.id if acc else None),
+        "ai_media": await _ai_status(db, settings, acc, cfg.tz),
     }
+
+
+async def _ai_status(db: AsyncSession, settings: Settings, acc: InstagramAccount | None,
+                     tz: str) -> dict[str, Any]:
+    from app.integrations import media_ai
+
+    used = await _ai_used_today(db, acc.id, tz) if acc else {}
+    last = None
+    if acc:
+        item = (await db.execute(select(ContentItem).where(
+            ContentItem.instagram_account_id == acc.id, ContentItem.qc_report.isnot(None))
+            .order_by(ContentItem.created_at.desc()).limit(1))).scalars().first()
+        last = (item.qc_report or {}).get("media_error") if item else None
+    return {"on": str(settings.ai_media) == "on",
+            "image_provider": media_ai.image_provider(settings),
+            "video_ready": media_ai.video_ready(settings),
+            "images": {"done": used.get("generated_image", 0),
+                       "cap": int(settings.ai_images_per_day)},
+            "videos": {"done": used.get("generated_video", 0),
+                       "cap": int(settings.ai_videos_per_day)},
+            "last_error": last}
 
 
 __all__ = ["AutopilotConfig", "Slot", "autopilot_loop", "config_from", "is_duplicate",

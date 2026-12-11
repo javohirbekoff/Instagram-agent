@@ -94,6 +94,22 @@ FIELDS: tuple[FieldSpec, ...] = (
               "autopilot", r"^\d{2,4}$", help="60–1440. Feed post va Reels orasida"),
     FieldSpec("autopilot_min_quality", "Sifat chegarasi (40–95)", False, "autopilot",
               r"^\d{2}$", help="Bundan past baho olgan kontent joylanmaydi"),
+    # ---- AI media (API kalitlar → AI rasm va video) ----
+    FieldSpec("ai_media", "AI rasm va video", False, "media", choices=("on", "off"),
+              help="on = agent rasm va videoni AI bilan o'zi yaratadi (OpenAI yoki Gemini kaliti "
+                   "kerak). Kalit bo'lmasa yoki xato bo'lsa, chiroyli matnli dizayn ishlatiladi"),
+    FieldSpec("ai_image_provider", "Rasm xizmati", False, "media",
+              choices=("auto", "openai", "gemini"), help="auto = qaysi kalit kiritilgan bo'lsa"),
+    FieldSpec("ai_image_model_openai", "OpenAI rasm modeli", False, "media", r"^[\w.\-:/]{2,100}$",
+              help="developers.openai.com → Models → Image"),
+    FieldSpec("ai_image_model_gemini", "Gemini rasm modeli", False, "media", r"^[\w.\-:/]{2,100}$",
+              help="aistudio.google.com/docs/models (Nano Banana)"),
+    FieldSpec("ai_video_model", "Gemini video modeli", False, "media", r"^[\w.\-:/]{2,100}$",
+              help="gemini-omni-… yoki veo-… (aistudio.google.com/docs/models)"),
+    FieldSpec("ai_images_per_day", "Kuniga AI rasm (0–20)", False, "media", r"^\d{1,2}$",
+              help="Xarajatni cheklash uchun"),
+    FieldSpec("ai_videos_per_day", "Kuniga AI video (0–5)", False, "media", r"^\d$",
+              help="Har bir video pullik (taxminan $0.5–1). 0 = Reels matnli video bo'ladi"),
     # ---- Auto-replies (Javoblar sahifasi) ----
     FieldSpec("replies_comments", "Izohlarga avtomatik javob", False, "replies",
               choices=("on", "off"), help="on = agent postlaringizdagi yangi izohlarga javob yozadi"),
@@ -109,7 +125,8 @@ FIELDS: tuple[FieldSpec, ...] = (
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
 _INT_RANGES = {"autopilot_posts_per_day": (0, 3), "autopilot_reels_per_day": (0, 2),
                "autopilot_stories_per_day": (0, 5), "autopilot_min_gap_minutes": (60, 1440),
-               "autopilot_min_quality": (40, 95), "replies_per_hour": (0, 60)}
+               "autopilot_min_quality": (40, 95), "replies_per_hour": (0, 60),
+               "ai_images_per_day": (0, 20), "ai_videos_per_day": (0, 5)}
 _PREFIX = "rt."
 
 
@@ -228,7 +245,7 @@ def describe(base: Settings, overrides: dict[str, str]) -> list[dict[str, Any]]:
         if f.key in ("llm_provider", "claude_code_enabled") and env_val in ("auto", "off") \
                 and f.key not in overrides:
             env_val = ""
-        is_default = f.key not in overrides and f.group in ("autopilot", "replies") \
+        is_default = f.key not in overrides and f.group in ("autopilot", "replies", "media") \
             and env_val == str(Settings.model_fields[f.key].default)
         source = "site" if f.key in overrides else (
             "default" if is_default else ("env" if env_val else None))

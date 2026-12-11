@@ -61,3 +61,47 @@ async def test_reel_is_instagram_compatible_mp4(tmp_path) -> None:  # type: igno
 async def test_reel_needs_scenes() -> None:
     with pytest.raises(mr.RenderError):
         await mr.render_reel([mr.CardText("only one")], seed="s")
+
+
+def _photo() -> bytes:
+    import io as _io
+
+    from PIL import Image as _Image
+
+    out = _io.BytesIO()
+    _Image.new("RGB", (1024, 1536), "#7799bb").save(out, "PNG")
+    return out.getvalue()
+
+
+def test_photo_card_fills_feed_and_story_sizes() -> None:
+    import io as _io
+
+    from PIL import Image as _Image
+
+    card = mr.CardText("Ertalab 5 daqiqada samaradorlikni oshiradigan odat", ("Telefonni oching",),
+                       "Maslahat", "@brand")
+    feed = _Image.open(_io.BytesIO(mr.render_photo_card(_photo(), card, seed="s")))
+    story = _Image.open(_io.BytesIO(mr.render_photo_card(_photo(), card, seed="s", story=True)))
+    assert (feed.format, feed.size, story.size) == ("JPEG", (1080, 1350), (1080, 1920))
+    # the bottom is shaded for the text, the top keeps the photo's colour
+    assert sum(feed.getpixel((540, 40))) > sum(feed.getpixel((40, 1340)))
+    with pytest.raises(mr.RenderError):
+        mr.render_photo_card(b"not an image", card, seed="s")
+
+
+@pytest.mark.skipif(mr.ffmpeg_path() is None, reason="ffmpeg not installed")
+async def test_clip_reel_with_and_without_audio(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import subprocess
+
+    card = mr.CardText("Hook matni", (), "Maslahat")
+    exe = mr.ffmpeg_path()
+    silent, sound = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    subprocess.run([exe, "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=s=720x1280:d=5:r=24", "-pix_fmt", "yuv420p", str(silent)], check=True)
+    subprocess.run([exe, "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=s=1280x720:d=5:r=24", "-f", "lavfi", "-i", "sine=d=5",
+                    "-pix_fmt", "yuv420p", "-shortest", str(sound)], check=True)
+    for clip in (silent, sound):
+        v = await mr.render_clip_reel(clip.read_bytes(), card, seed="s")
+        assert (v.width, v.height) == (1080, 1920) and 4000 <= v.duration_ms <= 6000
+        assert v.data[4:8] == b"ftyp"

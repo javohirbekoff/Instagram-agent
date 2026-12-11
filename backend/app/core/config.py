@@ -125,6 +125,15 @@ class Settings(BaseSettings):
     replies_per_hour: int = Field(default=30, ge=0, le=60)
     replies_interval_seconds: int = Field(default=120, ge=30, le=3600)
 
+    # ---- AI media: the agent generates photos and video clips itself (integrations/media_ai) ----
+    ai_media: Literal["off", "on"] = "on"  # on = use AI images/video when a key is set
+    ai_image_provider: Literal["auto", "openai", "gemini"] = "auto"
+    ai_image_model_openai: str = "gpt-image-1.5"
+    ai_image_model_gemini: str = "gemini-3.1-flash-image"
+    ai_video_model: str = "gemini-omni-1.1-flash"
+    ai_images_per_day: int = Field(default=6, ge=0, le=20)
+    ai_videos_per_day: int = Field(default=1, ge=0, le=5)
+
     # ---- S3-compatible storage ----
     s3_endpoint_url: str = ""
     s3_bucket: str = ""

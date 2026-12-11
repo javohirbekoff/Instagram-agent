@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -287,5 +288,157 @@ async def account_overview(db: AsyncSession, settings: Settings, *, days: int = 
     return out
 
 
-__all__ = ["METRICS", "account_overview", "best_hours", "collect_insights", "performance",
-           "performance_prompt"]
+# ------------------------------------------------------------------ one post in detail
+METRIC_UZ = {"reach": "Qamrov", "views": "Ko'rishlar", "likes": "Like", "comments": "Izohlar",
+             "saved": "Saqlashlar", "shares": "Ulashishlar", "total_interactions": "Reaksiyalar",
+             "replies": "Javoblar", "ig_reels_avg_watch_time": "O'rtacha tomosha"}
+
+
+async def _post_rows(db: AsyncSession, any_id: uuid.UUID) -> tuple[Any, ...] | None:
+    """(PublishedPost, ScheduledPost, ContentItem) by published-post id or scheduled-post id."""
+    row = (await db.execute(
+        select(PublishedPost, ScheduledPost, ContentItem)
+        .join(ScheduledPost, ScheduledPost.id == PublishedPost.scheduled_post_id)
+        .join(ContentItem, ContentItem.id == ScheduledPost.content_item_id)
+        .where((PublishedPost.id == any_id) | (PublishedPost.scheduled_post_id == any_id))
+    )).first()
+    return tuple(row) if row else None
+
+
+async def post_detail(db: AsyncSession, settings: Settings, any_id: uuid.UUID, *,
+                      redis: Any = None, graph: Any = None) -> dict[str, Any]:
+    """Everything about one published post: live metrics (refreshed at most every 10 min),
+    engagement rate, comparison with the account's 30-day average for the same format, the
+    media, the caption and the last AI analysis. Numbers are real; missing ones are None."""
+    import json
+
+    from app.core.errors import NotFound
+    from app.models import ContentVariant, MediaAsset
+    from app.services.instagram_service import _storage, graph_for_account
+
+    row = await _post_rows(db, any_id)
+    if row is None:
+        raise NotFound("Bu post hali joylanmagan yoki topilmadi")
+    post, sp, item = row
+    product = post.media_product_type or "FEED"
+    notes: list[str] = []
+    fresh_key = f"insights:fresh:{post.id}"
+    if redis is None or not await redis.get(fresh_key):
+        try:
+            g = graph or (await graph_for_account(db, settings, post.instagram_account_id))[1]
+            values = await g.media_insights(post.ig_media_id, METRICS.get(product, METRICS["FEED"]))
+            if product != "STORY":
+                counts = await g.media_counts(post.ig_media_id)
+                for src, dst in (("like_count", "likes"), ("comments_count", "comments")):
+                    if src in counts:
+                        values.setdefault(dst, counts[src])
+            if values:
+                await _store(db, post, values, now_utc())
+                await db.commit()
+            if redis is not None:
+                await redis.set(fresh_key, "1", ex=600)
+        except MetaPermissionError:
+            notes.append("Statistika uchun instagram_manage_insights ruxsati kerak")
+        except AppError as exc:
+            notes.append(f"Instagram'dan yangilab bo'lmadi: {exc.message}")
+    metrics: dict[str, float] = {}
+    collected = None
+    for r in (await db.execute(select(InstagramInsight).where(
+            InstagramInsight.published_post_id == post.id))).scalars():
+        if r.value is not None:
+            metrics[r.metric] = float(r.value)
+            collected = max(collected, r.collected_at) if collected else r.collected_at
+    perf = await performance(db, post.instagram_account_id, days=30)
+    avg = perf["formats"].get(item.format) or {}
+    er = _rate(metrics) if metrics else None
+    compare = {
+        "reach": round(metrics["reach"] / avg["avg_reach"] * 100) if metrics.get("reach")
+        and avg.get("avg_reach") else None,
+        "engagement_rate": round(er / avg["avg_engagement_rate"] * 100) if er
+        and avg.get("avg_engagement_rate") else None,
+        "avg_reach": avg.get("avg_reach"), "avg_engagement_rate": avg.get("avg_engagement_rate"),
+        "measured": avg.get("measured", 0)}
+    ranked = [p for p in perf["posts"] if p["engagement_rate"] is not None
+              and p["format"] == item.format]
+    ranked.sort(key=lambda p: p["engagement_rate"], reverse=True)
+    rank = next((i + 1 for i, p in enumerate(ranked) if p["id"] == str(post.id)), None)
+    variant = await db.get(ContentVariant, sp.variant_id)
+    asset = (await db.execute(select(MediaAsset).where(MediaAsset.content_item_id == item.id)
+                              .order_by(MediaAsset.created_at.desc()).limit(1))).scalars().first()
+    media_url = None
+    if asset is not None:
+        try:
+            media_url = _storage(settings, db).public_url(asset.storage_key)
+        except AppError:
+            media_url = None
+    analysis = None
+    if redis is not None:
+        raw = await redis.get(f"analysis:post:{post.id}")
+        analysis = json.loads(raw) if raw else None
+    age_h = (now_utc() - post.published_at).total_seconds() / 3600
+    return {
+        "id": str(post.id), "format": item.format, "topic": item.topic,
+        "caption": (variant.caption if variant else None) or "",
+        "hook": (variant.slides or [None])[0] if variant and item.format == "image_post" else None,
+        "autopilot": item.subtype in ("autopilot", "plan"),
+        "media": {"url": media_url, "kind": asset.kind if asset else None,
+                  "source": asset.source if asset else None},
+        "published_at": post.published_at.isoformat(), "permalink": post.permalink,
+        "age_hours": round(age_h, 1), "metrics": metrics,
+        "labels": {k: METRIC_UZ.get(k, k) for k in metrics},
+        "collected_at": collected.isoformat() if collected else None,
+        "engagement_rate": er, "compare": compare,
+        "rank": {"place": rank, "of": len(ranked)} if rank else None,
+        "quality": {"score": item.qc_score, "hook": (item.qc_report or {}).get("hook_key")},
+        "analysis": analysis, "notes": notes,
+    }
+
+
+def post_analysis_prompt(d: dict[str, Any]) -> str:
+    c = d["compare"]
+    lines = [
+        f"FORMAT: {d['format']}  | published {d['age_hours']} hours ago",
+        f"TOPIC: {d['topic']}", f"CAPTION:\n{d['caption'][:1500]}",
+        "METRICS (real Instagram insights): " + (", ".join(
+            f"{k}={v:g}" for k, v in d["metrics"].items()) or "none yet"),
+        f"ENGAGEMENT RATE: {d['engagement_rate']}%",
+        f"ACCOUNT 30-DAY AVERAGE for this format: reach {c['avg_reach']}, engagement "
+        f"{c['avg_engagement_rate']}% ({c['measured']} posts measured)",
+        f"THIS POST vs AVERAGE: reach {c['reach']}%, engagement {c['engagement_rate']}%",
+        f"RANK among this format (30 days): {d['rank']}",
+    ]
+    return (
+        "Analyse this Instagram post for its owner. Use ONLY the numbers given; never invent "
+        "numbers. If the post is younger than 24 h, say results are still early. Explain in "
+        "simple Uzbek (Latin) what worked, what did not and exactly what to do next time "
+        "(hook, topic, format, time, caption, CTA).\n\n" + "\n".join(lines))
+
+
+class PostAnalysis(BaseModel):
+    score: int = Field(ge=0, le=100, description="overall result 0-100 relative to the account")
+    verdict: str = Field(min_length=3, max_length=400)
+    strengths: list[str] = Field(default_factory=list, max_length=5)
+    weaknesses: list[str] = Field(default_factory=list, max_length=5)
+    next_steps: list[str] = Field(default_factory=list, max_length=5)
+
+
+async def analyze_post(db: AsyncSession, settings: Settings, llm: Any, any_id: uuid.UUID, *,
+                       redis: Any = None) -> dict[str, Any]:
+    import json
+
+    from app.integrations.llm.structured import generate_structured
+
+    d = await post_detail(db, settings, any_id, redis=redis)
+    out = (await generate_structured(
+        llm, schema=PostAnalysis, system="You are a precise, honest Instagram analyst.",
+        user=post_analysis_prompt(d), max_tokens=3000,
+        max_retries=settings.ai_max_retries)).value
+    result = {**out.model_dump(), "at": now_utc().isoformat()}
+    if redis is not None:
+        await redis.set(f"analysis:post:{d['id']}", json.dumps(result, ensure_ascii=False),
+                        ex=30 * 86400)
+    return result
+
+
+__all__ = ["METRICS", "PostAnalysis", "account_overview", "analyze_post", "best_hours",
+           "collect_insights", "performance", "performance_prompt", "post_detail"]
