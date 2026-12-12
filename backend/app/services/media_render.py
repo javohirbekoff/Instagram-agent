@@ -20,6 +20,8 @@ import io
 import os
 import shutil
 import tempfile
+import wave
+from array import array
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -305,9 +307,66 @@ def scene_durations(scenes: list[CardText]) -> list[float]:
     return out
 
 
-async def render_reel(scenes: list[CardText], *, seed: str,
+VOICE_LEAD = 0.3  # the narrator starts a moment after each scene appears
+
+
+def _wav_info(data: bytes) -> tuple[int, int, int, bytes] | None:
+    """(rate, channels, sample width, frames) of a WAV, None if it isn't one."""
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            return w.getframerate(), w.getnchannels(), w.getsampwidth(), w.readframes(
+                w.getnframes())
+    except (wave.Error, EOFError):
+        return None
+
+
+def voice_durations(voices: list[bytes | None]) -> list[float]:
+    out = []
+    for v in voices:
+        info = _wav_info(v) if v else None
+        out.append(len(info[3]) / (info[0] * info[1] * info[2]) if info else 0.0)
+    return out
+
+
+def fit_durations(durations: list[float], voices: list[bytes | None]) -> list[float]:
+    """Each scene stays up until its narration has finished (max 12 s a scene)."""
+    return [round(min(max(d, v + VOICE_LEAD + 0.5) if v else d, 12.0), 2)
+            for d, v in zip(durations, voice_durations(voices), strict=True)]
+
+
+def voice_track(voices: list[bytes | None], durations: list[float]) -> bytes | None:
+    """All narration lines on one mono 16-bit WAV, each placed at its scene's start."""
+    infos = [_wav_info(v) if v else None for v in voices]
+    usable = [i for i in infos if i and i[1] == 1 and i[2] == 2]
+    if not usable:
+        return None
+    rate = usable[0][0]
+    total = int(sum(durations) * rate)
+    track = array("h", bytes(2 * total))
+    start = 0.0
+    for info, dur in zip(infos, durations, strict=True):
+        if info and info[1] == 1 and info[2] == 2 and info[0] == rate:
+            pcm = array("h")
+            pcm.frombytes(info[3])
+            at = int((start + VOICE_LEAD) * rate)
+            n = max(0, min(len(pcm), total - at))
+            track[at:at + n] = pcm[:n]
+        start += dur
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(track.tobytes())
+    return out.getvalue()
+
+
+async def render_reel(scenes: list[CardText], *, seed: str, voices: list[bytes | None] | None = None,
                       time_limit: float = 240) -> RenderedVideo:
-    """Scenes -> 1080x1920 MP4 with soft fades and its own background music (AAC)."""
+    """Scenes -> 1080x1920 MP4 with soft fades and its own background music (AAC).
+
+    ``voices``: one narration WAV per scene (or None); the music is turned down under it and
+    each scene stays up until its line has been read."""
     if not 2 <= len(scenes) <= 8:
         raise RenderError("Reels uchun 2–8 sahna kerak")
     exe = ffmpeg_path()
@@ -315,6 +374,10 @@ async def render_reel(scenes: list[CardText], *, seed: str,
         raise RenderError("Serverda FFmpeg o'rnatilmagan — Reels yaratib bo'lmaydi")
     frames = await asyncio.to_thread(reel_frames, scenes, seed=seed)
     durations = scene_durations(scenes)
+    narration = None
+    if voices and len(voices) == len(scenes):
+        durations = fit_durations(durations, voices)
+        narration = voice_track(voices, durations)
     total = sum(durations)
     with tempfile.TemporaryDirectory(prefix="reel-") as tmp:
         args: list[str] = [exe, "-hide_banner", "-loglevel", "error", "-y"]
@@ -325,6 +388,12 @@ async def render_reel(scenes: list[CardText], *, seed: str,
         music = Path(tmp) / "music.wav"
         music.write_bytes(await asyncio.to_thread(compose_music, total + 0.5, seed))
         args += ["-i", str(music)]
+        n = len(durations)
+        audio = f"{n}:a"
+        if narration:
+            voice = Path(tmp) / "voice.wav"
+            voice.write_bytes(narration)
+            args += ["-i", str(voice)]
         chains = []
         for i, dur in enumerate(durations):
             chains.append(
@@ -332,8 +401,13 @@ async def render_reel(scenes: list[CardText], *, seed: str,
                 f"fade=t=in:st=0:d=0.35,fade=t=out:st={max(dur - 0.35, 0):.2f}:d=0.35[v{i}]")
         concat = "".join(f"[v{i}]" for i in range(len(durations)))
         graph = ";".join(chains) + f";{concat}concat=n={len(durations)}:v=1:a=0[outv]"
+        if narration:  # music ducked under the narrator
+            graph += (f";[{n}:a]aresample=44100,volume=0.28[bg];"
+                      f"[{n + 1}:a]aresample=44100,volume=1.6[vo];"
+                      "[vo][bg]amix=inputs=2:duration=longest:normalize=0[outa]")
+            audio = "[outa]"
         out = Path(tmp) / "reel.mp4"
-        args += ["-filter_complex", graph, "-map", "[outv]", "-map", f"{len(durations)}:a",
+        args += ["-filter_complex", graph, "-map", "[outv]", "-map", audio,
                  "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-crf", "21",
                  "-r", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
                  "-shortest", "-movflags", "+faststart", str(out)]

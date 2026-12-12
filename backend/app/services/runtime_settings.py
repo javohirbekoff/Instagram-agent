@@ -120,6 +120,27 @@ FIELDS: tuple[FieldSpec, ...] = (
               help="aistudio.google.com/docs/models (Nano Banana)"),
     FieldSpec("ai_video_model", "Gemini video modeli", False, "media", r"^[\w.\-:/]{2,100}$",
               help="gemini-omni-… yoki veo-… (aistudio.google.com/docs/models)"),
+    FieldSpec("reels_voice", "Reels diktori (o'zbekcha ovoz)", False, "media",
+              choices=("madina", "sardor", "gemini", "mine", "off"),
+              help="madina = ayol ovozi, sardor = erkak ovozi (bepul, kalitsiz ishlaydi), "
+                   "gemini = Gemini ovozi (AI bo'limidagi Gemini API key bilan), "
+                   "mine = o'zingizning ovozingiz (ElevenLabs, pullik), off = faqat musiqa"),
+    FieldSpec("gemini_tts_voice", "Gemini diktor ovozi", False, "media", r"^[A-Za-z]{2,30}$",
+              help="Bo'sh = Kore (ayol). Boshqalar: Puck, Charon, Aoede, Fenrir"),
+    FieldSpec("gemini_tts_model", "Gemini ovoz modeli", False, "media", r"^[\w.\-]{2,80}$",
+              help="Bo'sh = gemini-3.8-flash-tts"),
+    FieldSpec("azure_speech_key", "Azure Speech kaliti (ixtiyoriy)", True, "media",
+              help="Shart emas: diktor kalitsiz ham ishlaydi. Kalit bo'lsa, rasmiy Azure orqali "
+                   "barqarorroq. portal.azure.com → Speech (Free F0) → Keys and Endpoint → KEY 1"),
+    FieldSpec("azure_speech_region", "Azure Speech region", False, "media", r"^[a-z0-9]{3,30}$",
+              help="O'sha sahifadagi Location/Region, masalan: eastus, westeurope"),
+    FieldSpec("elevenlabs_api_key", "ElevenLabs API kaliti (o'z ovozingiz uchun)", True, "media",
+              help="elevenlabs.io → Profile → API Keys. Ovoz klonlash uchun Starter yoki undan "
+                   "yuqori tarif kerak"),
+    FieldSpec("elevenlabs_voice_id", "ElevenLabs ovoz ID", False, "media", r"^[A-Za-z0-9]{10,40}$",
+              help="«Ovozimni yuklash» o'zi to'ldiradi"),
+    FieldSpec("elevenlabs_model", "ElevenLabs modeli", False, "media", r"^[\w.\-]{2,60}$",
+              help="Bo'sh = eleven_v3 (o'zbek tilida gapiradi)"),
     FieldSpec("ai_images_per_day", "Kuniga AI rasm (0–20)", False, "media", r"^\d{1,2}$",
               help="Xarajatni cheklash uchun"),
     FieldSpec("ai_videos_per_day", "Kuniga AI video (0–5)", False, "media", r"^\d$",

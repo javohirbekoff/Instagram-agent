@@ -564,9 +564,40 @@ async def render_media(c: Candidate, *, username: str, settings: Settings | None
     scenes = [mr.CardText(d.hook_text, (), c.idea.label)]
     scenes += [mr.CardText(p) for p in d.key_points[:5]]
     scenes.append(mr.CardText(d.cta[:120], (), "", footer))
-    video = await mr.render_reel(scenes[:8], seed=seed)
+    scenes = scenes[:8]
+    voices, voice_error = await narrate(settings, [s.headline for s in scenes])
+    if voice_error:
+        meta["voice_error"] = voice_error[:300]
+    if any(voices):
+        meta["voice"] = str(settings.reels_voice)  # type: ignore[union-attr]
+    video = await mr.render_reel(scenes, seed=seed, voices=voices if any(voices) else None)
     return video.data, "video/mp4", "video", {"width": video.width, "height": video.height,
                                               "duration_ms": video.duration_ms, **meta}
+
+
+async def narrate(settings: Settings | None, lines: list[str]) -> tuple[list[bytes | None], str | None]:
+    """Uzbek narration for each Reels scene (Claude wrote the words). Never blocks the post:
+    without a voice key, or if a line fails, that scene just has music."""
+    from app.integrations import tts
+
+    if settings is None or not tts.voice_ready(settings):
+        return [None] * len(lines), None
+    results = await asyncio.gather(*(tts.synthesize(settings, line) for line in lines),
+                                   return_exceptions=True)
+    voices: list[bytes | None] = []
+    error: str | None = None
+    for r in results:
+        if isinstance(r, bytes):
+            voices.append(r)
+        else:
+            voices.append(None)
+            if isinstance(r, AppError):
+                error = error or r.message
+            elif isinstance(r, Exception):
+                error = error or "Diktor ovozini yaratib bo'lmadi"
+            else:
+                raise r
+    return voices, error
 
 
 async def queue_candidate(db: AsyncSession, settings: Settings, account: InstagramAccount,

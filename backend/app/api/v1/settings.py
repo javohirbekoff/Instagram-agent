@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, File, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from app.api.deps import (
@@ -146,3 +146,32 @@ async def claude_code_check(_: SuperAdmin, settings: EffectiveSettingsDep) -> di
                 "detail": "Claude Code topilmadi. O'rnating: https://code.claude.com/docs/en/setup"}
     token = settings.claude_code_oauth_token.get_secret_value() or None
     return await asyncio.to_thread(auth_status, exe, token)
+
+
+MAX_VOICE_SAMPLE = 25 * 1024 * 1024
+
+
+@router.post("/voice-sample", dependencies=[Csrf])
+async def voice_sample(actor: SuperAdmin, db: DbDep, base: SettingsDep,
+                       settings: EffectiveSettingsDep, request: Request,
+                       file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    """«Ovozimni yuklash»: the owner's recording becomes the Reels narrator (ElevenLabs IVC).
+    The recording goes straight to ElevenLabs and is not stored here."""
+    from app.integrations.tts import clone_voice
+
+    kind = (file.content_type or "").lower()
+    if not (kind.startswith("audio/") or kind in ("video/mp4", "video/quicktime", "video/webm")):
+        raise ValidationFailed("Audio fayl yuklang (mp3, m4a, wav, ogg).")
+    sample = await file.read(MAX_VOICE_SAMPLE + 1)
+    if len(sample) > MAX_VOICE_SAMPLE:
+        raise ValidationFailed("Fayl juda katta (25 MB gacha). 1–3 daqiqalik yozuv yetarli.")
+    if len(sample) < 20_000:
+        raise ValidationFailed("Yozuv juda qisqa: kamida 1 daqiqa gapiring.")
+    actor_id = actor.id
+    voice_id = await clone_voice(settings, sample, file.filename or "voice", kind)
+    await save_values(db, base, {"elevenlabs_voice_id": voice_id, "reels_voice": "mine"},
+                      actor_id)
+    record_audit(db, "setting_changed", actor_user_id=actor_id, ip=client_ip(request),
+                 data={"keys": ["elevenlabs_voice_id", "reels_voice"]})
+    await db.commit()
+    return {"voice_id": voice_id, "reels_voice": "mine"}

@@ -144,3 +144,16 @@ def test_music_is_seeded_and_sized() -> None:
     assert a == compose(3, "x") and a != b
     with _wave.open(_io.BytesIO(a)) as w:
         assert w.getframerate() == RATE and abs(w.getnframes() - 3 * RATE) <= 1
+
+
+@pytest.mark.skipif(mr.ffmpeg_path() is None, reason="ffmpeg not installed")
+async def test_narrated_reel_waits_for_the_voice(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from tests.unit.test_tts import _wav
+
+    scenes = [mr.CardText("Bir", ()), mr.CardText("Ikki", ())]
+    plain = await mr.render_reel(scenes, seed="v")
+    voiced = await mr.render_reel(scenes, seed="v", voices=[_wav(4.0), None])
+    # the first scene stays up until its 4 s line ends (+ lead-in and a short pause)
+    assert voiced.duration_ms >= plain.duration_ms + 2000
+    assert _loudness(voiced.data, tmp_path) > -35
+    assert mr.voice_track([b"not a wav"], [3.0]) is None
