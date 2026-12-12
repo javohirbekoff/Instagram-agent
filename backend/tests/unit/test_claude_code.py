@@ -175,3 +175,49 @@ def test_rejected_token_explains_where_to_fix_it() -> None:
                       "result": "Failed to authenticate. API Error: 401 Invalid bearer token"})
     with pytest.raises(LLMError, match="setup-token"):
         parse_result(out, 1, "")
+
+
+def test_numbers_are_not_model_names() -> None:
+    from app.integrations.llm.claude_code import usable_model
+
+    assert usable_model("180") == "" and usable_model(" 300 ") == "" and usable_model(None) == ""
+    assert usable_model("sonnet") == "sonnet"
+    assert usable_model(" claude-sonnet-5-5 ") == "claude-sonnet-5-5"
+    assert usable_model("opus[1m]") == "opus[1m]"
+
+
+@posix_only
+async def test_number_in_model_field_uses_plan_default(fake_claude) -> None:  # type: ignore[no-untyped-def]
+    exe, log = fake_claude
+    await ClaudeCodeProvider(exe, "180", 30).complete_json(system="S", user="u", max_tokens=10)
+    assert "--model" not in json.loads(log.read_text(encoding="utf-8"))["args"]
+
+
+BAD_MODEL = r'''#!{python}
+import json, os, sys
+args = sys.argv[1:]
+sys.stdin.read()
+open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8").write(json.dumps(args) + "\n")
+if "--model" in args:
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": True,
+                      "result": "There's an issue with the selected model (gpt-9). It may not "
+                                "exist or you may not have access to it."}}))
+    sys.exit(1)
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+                  "result": "{{}}", "modelUsage": {{"claude-sonnet-5-5": {{}}}}}}))
+'''
+
+
+@posix_only
+async def test_unavailable_model_falls_back_to_plan_default(  # type: ignore[no-untyped-def]
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = tmp_path / "claude"
+    exe.write_text(BAD_MODEL.format(python=sys.executable), encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "calls.txt"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    r = await ClaudeCodeProvider(str(exe), "gpt-9", 30).complete_json(
+        system="S", user="u", max_tokens=10)
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 2 and "--model" in calls[0] and "--model" not in calls[1]
+    assert r.model == "claude-sonnet-5-5"

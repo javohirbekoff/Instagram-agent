@@ -36,7 +36,7 @@ def provider_statuses(settings: Settings) -> list[ProviderStatus]:
 
 
 def _claude_code_status(settings: Settings) -> ProviderStatus:
-    from app.integrations.llm.claude_code import find_claude
+    from app.integrations.llm.claude_code import find_claude, usable_model
 
     reason = None
     if settings.claude_code_enabled != "on":
@@ -44,7 +44,7 @@ def _claude_code_status(settings: Settings) -> ProviderStatus:
     elif find_claude(settings.claude_code_path) is None:
         reason = "Claude Code topilmadi (o'rnating yoki CLAUDE_CODE_PATH ni to'g'rilang)"
     return ProviderStatus(name="claude_code", connected=reason is None,
-                          model=settings.claude_code_model or "obuna modeli", reason=reason)
+                          model=usable_model(settings.claude_code_model) or "obuna modeli", reason=reason)
 
 
 def get_llm(settings: Settings) -> LLMProvider:
