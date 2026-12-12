@@ -36,6 +36,7 @@ async def run_now(_: SuperAdmin, redis: RedisDep) -> dict[str, Any]:
     """Check new comments and DMs right away (runs in the background, ~10–60 s)."""
     if await redis.exists("lock:replies:tick"):
         raise Conflict("Agent hozir javob yozmoqda — birozdan keyin qayta urining")
+    await replies.forget_permission_problems(redis)
 
     async def _job() -> None:
         try:

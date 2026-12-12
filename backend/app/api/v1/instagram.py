@@ -76,11 +76,12 @@ async def account_info(account_id: uuid.UUID, _: CurrentUser, db: DbDep,
 
 
 @router.post("/accounts/token", response_model=list[AccountOut], dependencies=[Csrf])
-async def connect_token(body: TokenIn, _: Admin, db: DbDep,
+async def connect_token(body: TokenIn, _: Admin, db: DbDep, redis: RedisDep,
                         settings: EffectiveSettingsDep) -> list[AccountOut]:
     if not settings.meta_graph_api_version:
         raise ValidationFailed("Avval Kalitlar sahifasida Graph API versiyasini kiriting")
     accounts = await svc.connect_with_token(db, settings, body.access_token)
+    await _fresh_start(redis)
     return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
                        profile_picture_url=a.profile_picture_url, status=a.status,
                        login_type=a.login_type) for a in accounts]
@@ -148,7 +149,18 @@ async def oauth_callback(
         log.warning("Instagram OAuth failed: %s", exc.code)
         return RedirectResponse("/?view=accounts&" + urlencode(
             {"error": exc.code.lower(), "msg": exc.message[:400]}), status_code=302)
+    await _fresh_start(redis)
     return RedirectResponse(f"/?view=accounts&connected={len(accounts)}", status_code=302)
+
+
+async def _fresh_start(redis: Any) -> None:
+    """A new token may carry new permissions: drop old permission pauses and cached stats."""
+    from app.services import replies
+
+    await replies.forget_permission_problems(redis)
+    async for key in redis.scan_iter(match="analytics:overview:*"):
+        await redis.delete(key)
+    await redis.delete("autopilot:insights")
 
 
 class PublishOut(BaseModel):
