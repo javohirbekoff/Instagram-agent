@@ -42,7 +42,9 @@ FIELDS: tuple[FieldSpec, ...] = (
               choices=("off", "on"),
               help="Kompyuterda Claude Code o'rnatilgan va Pro akkaunt bilan kirilgan bo'lishi kerak"),
     FieldSpec("claude_code_model", "Claude obunasi modeli (ixtiyoriy)", False, "ai",
-              r"^[\w.\-:/]{2,100}$", help="Bo'sh = obunangizdagi standart model; masalan: sonnet, opus"),
+              r"^[A-Za-z][\w.\-:/\[\]]{1,99}$",
+              help="Odatda bo'sh qoldiring (obunangizdagi standart model). Masalan: sonnet, opus. "
+                   "Raqam (masalan 180) yozmang — bu model nomi emas"),
     FieldSpec("claude_code_oauth_token", "Claude Code token (faqat serverda)", True, "ai",
               help="Railway uchun: kompyuterda `claude setup-token` buyrug'i beradi. Lokal uchun shart emas"),
     FieldSpec("anthropic_api_key", "Claude API key", True, "ai", help="console.anthropic.com → API Keys"),

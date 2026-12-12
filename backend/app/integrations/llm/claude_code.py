@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -28,6 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from app.integrations.llm.base import LLMError, LLMResult, LLMRetryableError
+
+log = logging.getLogger(__name__)
 
 # Anything that would route Claude Code away from the subscription login: API keys/tokens,
 # a custom ANTHROPIC_BASE_URL (local proxies), forced models, cloud providers.
@@ -114,11 +118,30 @@ def parse_result(stdout: str, returncode: int, stderr: str) -> dict[str, Any]:
     return data
 
 
+_MODEL_RE = re.compile(r"[A-Za-z][\w.\-:/\[\]]{1,99}")
+
+
+def usable_model(value: str | None) -> str:
+    """A model name/alias the CLI can take ("sonnet", "claude-sonnet-5-5"), else "".
+
+    Numbers such as "180" (often a timeout typed into the wrong field) are not models;
+    "" lets the CLI use the subscription's default model.
+    """
+    v = (value or "").strip().strip("\"'`")
+    return v if _MODEL_RE.fullmatch(v) else ""
+
+
+def _is_bad_model_error(exc: LLMError) -> bool:
+    low = str(exc).lower()
+    return "selected model" in low or "model not found" in low or "invalid model" in low
+
+
 class ClaudeCodeProvider:
     name = "claude_code"
 
     def __init__(self, exe: str, model: str, timeout: float, oauth_token: str | None = None) -> None:
-        self._exe, self.model, self._timeout, self._token = exe, model, timeout, oauth_token
+        self._exe, self._timeout, self._token = exe, timeout, oauth_token
+        self.model = usable_model(model)
 
     def _command(self, system_file: Path) -> list[str]:
         # "--tools=" (no tools) instead of "--tools" "": an empty argv item is mangled when
@@ -131,6 +154,17 @@ class ClaudeCodeProvider:
         return cmd
 
     def _run(self, system: str, user: str) -> LLMResult:
+        try:
+            return self._run_once(system, user)
+        except LLMError as exc:
+            if not self.model or not _is_bad_model_error(exc):
+                raise
+            # The chosen model isn't on this plan: fall back to the plan's default model.
+            log.warning("Claude Code: model %r is not available, using the plan default", self.model)
+            self.model = ""
+            return self._run_once(system, user)
+
+    def _run_once(self, system: str, user: str) -> LLMResult:
         if is_api_key(self._token):
             raise LLMError("'Claude Code token' maydoniga API kalit (sk-ant-api...) qo'yilgan. "
                            "U obuna emas, pul yechadi. Maydonni bo'shating — kompyuterda "
