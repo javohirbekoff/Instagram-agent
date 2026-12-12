@@ -97,10 +97,11 @@ def instagram_login_ready(s: Any) -> bool:
 
 @router.get("/oauth/start", status_code=302)
 async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsDep) -> RedirectResponse:
-    """«Instagram orqali ulash»: Instagram Login when its app id/secret are set (the simple
-    path: log in on instagram.com, allow, done), otherwise the Meta Unified Login URL."""
+    """«Instagram orqali ulash»: the Meta (Facebook) Unified Login when Meta App ID/secret are
+    set; Instagram Login only when just the Instagram app id/secret are (new Meta apps can't
+    use Instagram Login, so the Meta dialog wins when both are filled in)."""
     state = random_token(32)
-    if instagram_login_ready(settings):
+    if instagram_login_ready(settings) and not meta_configured(settings):
         await redis.set(_STATE + state, json.dumps({"user_id": str(user.id), "via": "instagram"}),
                         ex=600)
         return RedirectResponse(instagram_authorize_url(
@@ -118,7 +119,8 @@ async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsD
     if not settings.meta_login_url:
         return RedirectResponse(unified_login_url(
             version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
-            redirect_uri=settings.meta_redirect_uri, state=state), status_code=302)
+            redirect_uri=settings.meta_redirect_uri, state=state,
+            scopes=settings.meta_login_scopes), status_code=302)
     parts = urlsplit(settings.meta_login_url)
     query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
     query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]

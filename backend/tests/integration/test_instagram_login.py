@@ -109,3 +109,22 @@ async def test_button_opens_meta_dialog_with_only_app_id_and_secret(app_client) 
     assert loc.netloc == "www.facebook.com" and loc.path.endswith("/dialog/oauth")
     assert q["client_id"] == ["999000"] and "instagram_manage_insights" in q["scope"][0]
     assert q["redirect_uri"][0].endswith("/api/v1/instagram/oauth/callback") and q["state"][0]
+
+    # The app lacks a permission ("Invalid Scopes"): the admin can narrow the list.
+    r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "meta_login_scopes": "instagram_basic, instagram_content_publish,pages_show_list"}})
+    assert r.status_code == 200, r.text
+    r = await client.get("/api/v1/instagram/oauth/start", follow_redirects=False)
+    q = parse_qs(urlsplit(r.headers["location"]).query)
+    assert q["scope"] == ["instagram_basic,instagram_content_publish,pages_show_list"]
+
+
+async def test_meta_dialog_wins_when_both_apps_are_filled_in(app_client) -> None:  # type: ignore[no-untyped-def]
+    client, google = app_client
+    h = await _admin(client, google)
+    r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "instagram_app_id": "1234567890", "instagram_app_secret": "s3cret-value",
+        "meta_app_id": "999000", "meta_app_secret": "meta-secret"}})
+    assert r.status_code == 200, r.text
+    r = await client.get("/api/v1/instagram/oauth/start", follow_redirects=False)
+    assert urlsplit(r.headers["location"]).netloc == "www.facebook.com"

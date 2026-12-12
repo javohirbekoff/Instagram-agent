@@ -441,14 +441,20 @@ UNIFIED_SCOPES = ("instagram_basic", "instagram_content_publish", "instagram_man
                   "pages_read_engagement", "business_management")
 
 
-def unified_login_url(*, version: str, app_id: str, redirect_uri: str, state: str) -> str:
+def _scope_list(scopes: str) -> str:
+    chosen = [x.strip() for x in scopes.split(",") if x.strip()]
+    return ",".join(dict.fromkeys(chosen or UNIFIED_SCOPES))
+
+
+def unified_login_url(*, version: str, app_id: str, redirect_uri: str, state: str,
+                      scopes: str = "") -> str:
     """The same dialog Meta's "Login URL" opens, built from the App ID when none is saved."""
     import json as _json
     from urllib.parse import urlencode
 
     return f"https://www.facebook.com/{version}/dialog/oauth?" + urlencode({
         "client_id": app_id, "redirect_uri": redirect_uri, "response_type": "code",
-        "display": "page", "scope": ",".join(UNIFIED_SCOPES), "state": state,
+        "display": "page", "scope": _scope_list(scopes), "state": state,
         "extras": _json.dumps({"setup": {"channel": "IG_API_ONBOARDING"}}, separators=(",", ":"))})
 
 

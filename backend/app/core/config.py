@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     meta_app_secret: SecretStr = SecretStr("")
     meta_redirect_uri: str = ""  # empty = APP_BASE_URL + /api/v1/instagram/oauth/callback
     meta_login_url: str = ""  # "Login URL" copied from the Unified Login configuration
+    meta_login_scopes: str = ""  # empty = UNIFIED_SCOPES; comma list of permissions to ask for
     # Instagram API with Instagram Login (Business Login for Instagram): its own app id/secret
     # from App Dashboard → Instagram → API setup with Instagram login → Business login settings.
     instagram_app_id: str = ""

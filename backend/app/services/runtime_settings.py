@@ -60,6 +60,10 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("meta_app_secret", "Meta App Secret", True, "meta", help="App settings → Basic"),
     FieldSpec("meta_login_url", "Unified Login URL", False, "meta", r"^https://[^\s]{10,2000}$",
               help="Use cases → Instagram → API setup with Unified login → configuration → Login URL"),
+    FieldSpec("meta_login_scopes", "Meta ruxsatlari (ixtiyoriy)", False, "meta",
+              r"^[a-z_]+(\s*,\s*[a-z_]+){0,30}$",
+              help="Bo'sh = hammasi (statistika ham). Meta «Invalid Scopes: ...» desa, o'sha "
+                   "ruxsatni ilovaga qo'shing yoki shu yerda ro'yxatdan olib tashlang"),
     FieldSpec("instagram_app_id", "Instagram App ID (Instagram orqali ulash)", False, "meta",
               r"^\d{5,30}$",
               help="App Dashboard → Instagram → API setup with Instagram login → Business login "
