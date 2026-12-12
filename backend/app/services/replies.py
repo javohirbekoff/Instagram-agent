@@ -235,6 +235,13 @@ async def _log(db: AsyncSession, action: str, message: str, level: str = "info",
     await db.commit()
 
 
+async def forget_permission_problems(redis: Any) -> None:
+    """After a reconnect (new token) or a manual check: try again right away instead of
+    waiting out the 6-hour pause set by an old token's permission error."""
+    await redis.delete("replies:perm:comment", "replies:perm:dm",
+                       "replies:warn:comment", "replies:warn:dm")
+
+
 async def _permission_problem(db: AsyncSession, redis: Any, kind: Kind, text: str) -> None:
     await redis.set(f"replies:perm:{kind}", text[:300], ex=PERMISSION_PAUSE)
     if await redis.set(f"replies:warn:{kind}", "1", nx=True, ex=24 * 3600):

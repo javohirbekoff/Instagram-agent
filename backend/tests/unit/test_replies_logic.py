@@ -34,3 +34,15 @@ def test_dm_items_join_unanswered_messages_and_skip_ours() -> None:
     it = items[0]
     assert (it.external_id, it.author_id, it.text) == ("3", "u", "Salom\nNarxi?")
     assert "Biz: Xush kelibsiz" in it.context
+
+
+async def test_reconnect_forgets_old_permission_pauses() -> None:
+    import fakeredis
+
+    from app.services import replies
+
+    r = fakeredis.FakeAsyncRedis()
+    await r.set("replies:perm:comment", "API access blocked")
+    await r.set("replies:perm:dm", "API access blocked")
+    await replies.forget_permission_problems(r)
+    assert await r.get("replies:perm:comment") is None and await r.get("replies:perm:dm") is None
