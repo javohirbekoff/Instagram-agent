@@ -154,3 +154,9 @@ async def test_discover_invalid_token_raises_immediately() -> None:
     g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
     with pytest.raises(MetaTokenInvalid):
         await g.discover_accounts()
+
+
+def test_blocked_app_gets_a_clear_explanation() -> None:
+    err = classify_error(400, {"error": {"code": 200, "message": "API access blocked."}})
+    assert isinstance(err, MetaPermissionError)
+    assert "bloklangan" in err.message and "Live" in err.message
