@@ -668,9 +668,39 @@
     $("apToday").replaceChildren(cell("Postlar", "image_post"), cell("Reels", "reel"), cell("Story", "story"),
       kpi("Tahlil qilingan", fmtNum(allMeasured), "So'nggi 30 kun"));
     renderPerf(st.performance);
+    renderStrategy(st.strategy);
     loadPlanList();
     if (isAdmin()) loadApForm();
   };
+  function renderStrategy(sg) {
+    const box = $("apStrategy");
+    $("stratAt").textContent = sg && sg.at ? "Yangilandi: " + fmtDate(sg.at) : "";
+    if (!sg) {
+      box.replaceChildren(empty("Strategiya hali tayyor emas", "Agent profilni kuniga bir marta tahlil qiladi va g'oya hamda hooklarni shundan oladi. Hozir ko'rish uchun «Hozir tahlil qilish»ni bosing."));
+      return;
+    }
+    const list = (cls, title, items) => (items && items.length)
+      ? el("div", { class: "pd-list " + cls }, el("div", { class: "an-title", text: title }), el("ul", {}, ...items.map((t) => el("li", { text: t }))))
+      : null;
+    box.replaceChildren(el("div", { class: "sg" },
+      el("p", { class: "sg-sum", text: sg.summary || "" }),
+      el("div", { class: "pd-lists" },
+        list("good", "Nima ishlayapti", sg.working),
+        list("bad", "Nimani o'zgartirish kerak", sg.change),
+        list("next", "Asosiy mavzular", sg.pillars)),
+      sg.hooks && sg.hooks.length ? el("div", {}, el("div", { class: "an-title", text: "Yangi hooklar" }),
+        el("div", { class: "sg-hooks" }, ...sg.hooks.map((h) => el("span", { class: "sg-hook", text: h })))) : null,
+      sg.ideas && sg.ideas.length ? el("div", {}, el("div", { class: "an-title", text: "Keyingi g'oyalar" }),
+        el("ol", { class: "sg-ideas" }, ...sg.ideas.map((i) => el("li", { text: i })))) : null,
+      sg.best_time ? el("div", { class: "muted small", text: "Eng yaxshi vaqt: " + sg.best_time }) : null));
+  }
+  $("stratBtn").addEventListener("click", (ev) => busy(ev.target, "Tahlil qilinmoqda…", async () => {
+    try {
+      const sg = await api("/api/v1/autopilot/strategy", { method: "POST" });
+      renderStrategy(sg && sg.summary ? sg : null);
+      toast("success", "Profil tahlil qilindi — agent yangi g'oyalarni shundan oladi");
+    } catch (e) { toast("error", e.message); }
+  }));
   function renderPerf(perf) {
     const box = $("apPerf");
     if (!perf.posts.length) { box.replaceChildren(empty("Hali natija yo'q", "Post joylangach, 1 soat ichida Instagram statistikasi shu yerda ko'rinadi.")); return; }
@@ -740,7 +770,7 @@
     $("cmdOut").replaceChildren(el("div", { class: "cmd-run" }, el("span", { class: "spin", "aria-hidden": "true" }),
       el("div", {}, el("b", { text: "Agent buyruqni tahlil qilmoqda…" }), el("div", { class: "muted", text: "Odatda 20–90 soniya. Sahifani yopsangiz ham ish davom etadi." }))));
     try {
-      const { job_id } = await api("/api/v1/agent/command", { method: "POST", body: { command: text } });
+      const { job_id } = await api("/api/v1/agent/command", { method: "POST", body: { text } });
       watchJob(job_id, btn);
     } catch (e) { btn.disabled = false; show("cmdOut", "error", e.message); }
   });
@@ -857,7 +887,7 @@
     }
     g.append(svg("path", { class: "area", d: `${line} L${xy[xy.length - 1][0]},${T + ph} L${L},${T + ph} Z` }), svg("path", { class: "line", d: line }));
     const tip = el("div", { class: "tip hidden" });
-    const every = Math.ceil(pts.length / 7);
+    const every = Math.ceil(pts.length / Math.max(2, Math.min(7, Math.floor((W - L) / 64))));
     pts.forEach(([d, v], i) => {
       const [x, y] = xy[i];
       const day = new Date(d);

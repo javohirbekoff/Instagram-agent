@@ -23,7 +23,7 @@ def _at(h: int, m: int = 0) -> datetime:
 def test_defaults_are_safe_and_on() -> None:
     cfg = _cfg()
     assert cfg.enabled
-    assert cfg.caps == {"image_post": 1, "reel": 1, "story": 2}
+    assert cfg.caps == {"image_post": 1, "reel": 1, "story": 1}
     assert cfg.min_quality == 70 and cfg.min_gap == timedelta(hours=3)
 
 

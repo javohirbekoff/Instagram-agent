@@ -769,12 +769,45 @@ async def run_cycle(base: Settings | None = None, *, maker: Any = None, redis: A
                         log.exception("insights collection failed")
                         await db.rollback()
                 cfg = config_from(settings)
+                if await redis.set("autopilot:learn", "1", nx=True, ex=3600):
+                    await _learn(db, settings, cfg, redis, llm)
                 await _cycle(db, settings, cfg, redis, llm, force, storage, result)
     except LockNotAcquired:
         result.skipped = "busy"
         if force:
             raise
     return result
+
+
+async def _learn(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, redis: Any,
+                 llm: LLMProvider | None) -> None:
+    """Analyse settled posts and refresh the profile strategy. Never stops publishing."""
+    from app.services import learning
+
+    try:
+        accounts = list((await db.execute(select(InstagramAccount).where(
+            InstagramAccount.status == "connected"))).scalars().all())
+        if not accounts:
+            return
+        if llm is None:
+            from app.integrations.llm.registry import get_llm
+
+            llm = get_llm(settings)
+
+        async def niche_for(acc: InstagramAccount) -> str:
+            return await _niche(db, settings, cfg, acc, redis)
+
+        res = await learning.run_learning(db, settings, llm, redis, accounts,
+                                          niche_for=niche_for, language=cfg.language)
+        if res["analysed"] or res["strategies"]:
+            await _log(db, "agent_learned",
+                       f"Agent o'rgandi: {res['analysed']} ta post tahlil qilindi"
+                       + (", profil strategiyasi yangilandi" if res["strategies"] else ""))
+    except ProviderNotConnected:
+        await redis.delete("autopilot:learn")
+    except Exception:
+        log.exception("learning step failed")
+        await db.rollback()
 
 
 async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, redis: Any,
@@ -849,7 +882,13 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
             await record_failure(db, exc.message, code=exc.code, pause=timedelta(hours=1))
             result.skipped = "no_llm"
             return
-        perf = analytics.performance_prompt(await analytics.performance(db, account.id))
+        from app.services import learning
+
+        perf_data = await analytics.performance(db, account.id)
+        perf = analytics.performance_prompt(perf_data)
+        learned = await learning.learning_context(redis, account.id, perf_data)
+        if learned:
+            perf = f"{perf}\n\n{learned}" if perf else learned
         try:
             cand = await make_candidate(
                 llm, settings, cfg, niche=niche, fmt=slot.format,
@@ -889,7 +928,7 @@ async def autopilot_loop(stop: asyncio.Event) -> None:
 
 
 # ------------------------------------------------------------------ status for the UI
-async def status(db: AsyncSession, settings: Settings) -> dict[str, Any]:
+async def status(db: AsyncSession, settings: Settings, redis: Any = None) -> dict[str, Any]:
     from app.integrations.llm.registry import provider_statuses
 
     cfg = config_from(settings)
@@ -933,7 +972,25 @@ async def status(db: AsyncSession, settings: Settings) -> dict[str, Any]:
         "last_success_at": state.get("last_success_at"),
         "performance": await analytics.performance(db, acc.id if acc else None),
         "ai_media": await _ai_status(db, settings, acc, cfg.tz),
+        "strategy": await _strategy_status(acc, redis),
     }
+
+
+async def first_account(db: AsyncSession) -> InstagramAccount | None:
+    return (await db.execute(select(InstagramAccount).where(
+        InstagramAccount.status == "connected").order_by(InstagramAccount.created_at).limit(1))
+    ).scalars().first()
+
+
+async def _strategy_status(acc: InstagramAccount | None, redis: Any) -> dict[str, Any] | None:
+    from app.services import learning
+
+    if acc is None:
+        return None
+    try:
+        return await learning.get_strategy(redis if redis is not None else get_redis(), acc.id)
+    except Exception:  # status must render even when Redis is down
+        return None
 
 
 async def _ai_status(db: AsyncSession, settings: Settings, acc: InstagramAccount | None,

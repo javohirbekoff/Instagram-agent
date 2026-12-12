@@ -19,7 +19,15 @@ def _png() -> bytes:
 
 
 def _settings(**kw) -> Settings:  # type: ignore[no-untyped-def]
+    kw.setdefault("ai_image_provider", "auto")
     return Settings(_env_file=None, **kw)  # type: ignore[call-arg]
+
+
+def test_claude_is_the_default_maker(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    s = Settings(_env_file=None, openai_api_key="o", gemini_api_key="g")  # type: ignore[call-arg]
+    monkeypatch.setattr(media_ai, "claude_ready", lambda s: True)
+    monkeypatch.setattr("app.services.media_render.ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    assert media_ai.image_provider(s) == "claude" and media_ai.video_provider(s) == "claude"
 
 
 def test_provider_choice_follows_keys(monkeypatch) -> None:  # type: ignore[no-untyped-def]

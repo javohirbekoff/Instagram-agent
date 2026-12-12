@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     autopilot_cta: str = ""
     autopilot_posts_per_day: int = Field(default=1, ge=0, le=3)
     autopilot_reels_per_day: int = Field(default=1, ge=0, le=2)
-    autopilot_stories_per_day: int = Field(default=2, ge=0, le=5)
+    autopilot_stories_per_day: int = Field(default=1, ge=0, le=5)
     autopilot_window: str = "09:00-21:00"  # local time (TIMEZONE) when publishing is allowed
     autopilot_min_gap_minutes: int = Field(default=180, ge=60, le=24 * 60)
     autopilot_min_quality: int = Field(default=70, ge=40, le=95)
@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     # ---- AI media: the agent generates photos and video clips itself (integrations/media_ai) ----
     ai_media: Literal["off", "on"] = "on"  # on = the agent makes its own pictures/clips
     # claude = the Claude subscription draws SVG illustrations (no API key); openai/gemini = paid
-    ai_image_provider: Literal["auto", "claude", "openai", "gemini"] = "auto"
+    ai_image_provider: Literal["auto", "claude", "openai", "gemini"] = "claude"
     ai_image_model_openai: str = "gpt-image-1.5"
     ai_image_model_gemini: str = "gemini-3.1-flash-image"
     ai_video_model: str = "gemini-omni-1.1-flash"
