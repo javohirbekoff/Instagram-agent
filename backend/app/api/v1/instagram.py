@@ -118,7 +118,8 @@ async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsD
     if not settings.meta_login_url:
         return RedirectResponse(unified_login_url(
             version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
-            redirect_uri=settings.meta_redirect_uri, state=state), status_code=302)
+            redirect_uri=settings.meta_redirect_uri, state=state,
+            scopes=settings.meta_login_scopes), status_code=302)
     parts = urlsplit(settings.meta_login_url)
     query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
     query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]
