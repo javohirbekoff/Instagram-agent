@@ -29,7 +29,11 @@ from app.api.v1.settings import meta_configured
 from app.core.errors import AppError, ValidationFailed
 from app.core.oauth_utils import random_token
 from app.core.timeutil import to_utc
-from app.integrations.meta.graph import exchange_unified_login_code
+from app.integrations.meta.graph import (
+    exchange_instagram_login_code,
+    exchange_unified_login_code,
+    instagram_authorize_url,
+)
 from app.models import InstagramAccount, User
 from app.services import instagram_service as svc
 from app.services.media_validation import MAX_UPLOAD_BYTES
@@ -87,12 +91,24 @@ async def disconnect(account_id: uuid.UUID, _: SuperAdmin, db: DbDep) -> None:
     await svc.disconnect(db, account_id)
 
 
+def instagram_login_ready(s: Any) -> bool:
+    return bool(s.instagram_app_id and s.instagram_app_secret.get_secret_value())
+
+
 @router.get("/oauth/start", status_code=302)
 async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsDep) -> RedirectResponse:
+    """«Instagram orqali ulash»: Instagram Login when its app id/secret are set (the simple
+    path: log in on instagram.com, allow, done), otherwise the Meta Unified Login URL."""
+    state = random_token(32)
+    if instagram_login_ready(settings):
+        await redis.set(_STATE + state, json.dumps({"user_id": str(user.id), "via": "instagram"}),
+                        ex=600)
+        return RedirectResponse(instagram_authorize_url(
+            app_id=settings.instagram_app_id, redirect_uri=settings.meta_redirect_uri,
+            state=state), status_code=302)
     if not meta_configured(settings) or not settings.meta_login_url:
         return RedirectResponse("/?view=keys&error=meta_not_configured", status_code=302)
-    state = random_token(32)
-    await redis.set(_STATE + state, json.dumps({"user_id": str(user.id)}), ex=600)
+    await redis.set(_STATE + state, json.dumps({"user_id": str(user.id), "via": "meta"}), ex=600)
     parts = urlsplit(settings.meta_login_url)
     query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
     query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]
@@ -108,18 +124,30 @@ async def oauth_callback(
 ) -> RedirectResponse:
     if error or not code or not state:
         return RedirectResponse("/?view=accounts&error=instagram_denied", status_code=302)
-    if await redis.getdel(_STATE + state) is None:
+    raw = await redis.getdel(_STATE + state)
+    if raw is None:
         return RedirectResponse("/?view=accounts&error=state_expired", status_code=302)
     try:
-        token = await exchange_unified_login_code(
-            version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
-            app_secret=settings.meta_app_secret.get_secret_value(),
-            redirect_uri=settings.meta_redirect_uri, code=code)
+        via = json.loads(raw).get("via", "meta")
+    except ValueError:
+        via = "meta"
+    try:
+        if via == "instagram":
+            token = await exchange_instagram_login_code(
+                app_id=settings.instagram_app_id,
+                app_secret=settings.instagram_app_secret.get_secret_value(),
+                redirect_uri=settings.meta_redirect_uri, code=code)
+        else:
+            token = await exchange_unified_login_code(
+                version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
+                app_secret=settings.meta_app_secret.get_secret_value(),
+                redirect_uri=settings.meta_redirect_uri, code=code)
         accounts = await svc.connect_with_token(db, settings, token["access_token"],
                                                 expires_in=token.get("expires_in"))
     except AppError as exc:
         log.warning("Instagram OAuth failed: %s", exc.code)
-        return RedirectResponse(f"/?view=accounts&error={exc.code.lower()}", status_code=302)
+        return RedirectResponse("/?view=accounts&" + urlencode(
+            {"error": exc.code.lower(), "msg": exc.message[:400]}), status_code=302)
     return RedirectResponse(f"/?view=accounts&connected={len(accounts)}", status_code=302)
 
 
