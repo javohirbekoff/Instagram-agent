@@ -204,6 +204,8 @@ def apply_overrides(base: Settings, overrides: dict[str, str]) -> Settings:
             except ValueError:
                 continue
             continue
+        if key == "meta_graph_api_version" and not value.strip():
+            continue  # keep the built-in default version
         update[key] = SecretStr(value) if FIELDS_BY_KEY[key].secret else value
     return base.model_copy(update=update)
 

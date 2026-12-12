@@ -39,6 +39,10 @@ def parse_email_list(raw: str | None) -> list[str]:
     return out
 
 
+# Used when no "Graph API versiyasi" is set (Meta supports each version for ~2 years).
+DEFAULT_GRAPH_VERSION = "v26.0"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
 
@@ -99,7 +103,7 @@ class Settings(BaseSettings):
     # from App Dashboard → Instagram → API setup with Instagram login → Business login settings.
     instagram_app_id: str = ""
     instagram_app_secret: SecretStr = SecretStr("")
-    meta_graph_api_version: str = ""
+    meta_graph_api_version: str = ""  # empty = DEFAULT_GRAPH_VERSION
     # Background scheduler inside the API process (publishes scheduled posts, refreshes tokens).
     scheduler_enabled: bool = True
     scheduler_interval_seconds: int = Field(default=30, ge=10, le=600)
@@ -166,6 +170,8 @@ class Settings(BaseSettings):
             self.google_redirect_uri = base + "/api/v1/auth/google/callback"
         if not self.meta_redirect_uri:
             self.meta_redirect_uri = base + "/api/v1/instagram/oauth/callback"
+        if not self.meta_graph_api_version.strip():
+            self.meta_graph_api_version = DEFAULT_GRAPH_VERSION
         return self
 
     @model_validator(mode="after")
