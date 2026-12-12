@@ -133,9 +133,10 @@ def _dialog_url(settings: Any, state: str) -> str:
     """
     parts = urlsplit(settings.meta_login_url.strip())
     query = [(k, v) for k, v in parse_qsl(parts.query)
-             if k not in ("state", "redirect_uri", "response_type")]
+             if k not in ("state", "redirect_uri", "response_type", "display")]
+    # display=page: Meta's Login URL says "popup", which renders blank in a full browser tab.
     query += [("redirect_uri", settings.meta_redirect_uri), ("response_type", "code"),
-              ("state", state)]
+              ("display", "page"), ("state", state)]
     if parts.netloc.endswith("facebook.com") and parts.path.rstrip("/").endswith("/dialog/oauth"):
         parts = parts._replace(scheme="https", netloc="www.facebook.com",
                                path=f"/{settings.meta_graph_api_version}/dialog/oauth")
