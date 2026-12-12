@@ -107,3 +107,12 @@ Agent post, Story va Reels uchun rasm va videoni AI bilan o'zi yaratadi:
 - **Profil kuniga bir marta tahlil qilinadi**: nima ishlayapti, nimani o'zgartirish kerak, asosiy mavzular, yangi hooklar va keyingi g'oyalar. Bu Avtopilot sahifasidagi «Profil tahlili va strategiya» bo'limida, «Hozir tahlil qilish» tugmasi bilan darhol yangilanadi.
 - Agent har bir yangi g'oyani yozishda shu strategiya va oxirgi tahlillardagi maslahatlardan foydalanadi.
 - Standart reja: kuniga 1 post, 1 Reels, 1 Story; rasm va videoni Claude obunasi chizadi (API kalitsiz).
+
+## Instagram orqali ulash (tokensiz)
+
+1. developers.facebook.com/apps → ilovangiz → **Instagram → API setup with Instagram login**.
+2. **Business login settings**: «OAuth redirect URIs» ga `https://<saytingiz>/api/v1/instagram/oauth/callback` ni qo'shing va saqlang. Shu yerda **Instagram app ID** va **Instagram app secret** ni nusxalang.
+3. Saytda **API kalitlar → Meta** bo'limiga «Instagram App ID» va «Instagram App Secret» ni kiriting.
+4. **Instagram akkauntlar → Instagram orqali ulash** → Instagram'ga kiring → **Ruxsat berish**. Tamom.
+
+Agent so'raydigan ruxsatlar: profil, post/Reels/Story joylash, izohlar, Direct xabarlar va statistika. Token 60 kun amal qiladi va agent uni o'zi yangilab turadi.

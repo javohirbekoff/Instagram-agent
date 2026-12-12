@@ -160,3 +160,34 @@ def test_blocked_app_gets_a_clear_explanation() -> None:
     err = classify_error(400, {"error": {"code": 200, "message": "API access blocked."}})
     assert isinstance(err, MetaPermissionError)
     assert "bloklangan" in err.message and "Live" in err.message
+async def test_instagram_login_code_becomes_a_long_lived_token() -> None:
+    import httpx
+
+    from app.integrations.meta.graph import exchange_instagram_login_code
+
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url.host) + req.url.path)
+        if req.url.host == "api.instagram.com":
+            body = dict(x.split("=", 1) for x in req.content.decode().split("&"))
+            assert body["code"] == "abc" and body["grant_type"] == "authorization_code"
+            return httpx.Response(200, json={"data": [{"access_token": "SHORT", "user_id": "1",
+                                                       "permissions": "instagram_business_basic"}]})
+        assert req.url.params["grant_type"] == "ig_exchange_token"
+        assert req.url.params["access_token"] == "SHORT"
+        return httpx.Response(200, json={"access_token": "IGAALONG", "token_type": "bearer",
+                                         "expires_in": 5184000})
+
+    tok = await exchange_instagram_login_code(app_id="1", app_secret="s", redirect_uri="https://x/cb",
+                                              code="abc#_", transport=httpx.MockTransport(handler))
+    assert tok["access_token"] == "IGAALONG" and tok["expires_in"] == 5184000
+    assert calls == ["api.instagram.com/oauth/access_token", "graph.instagram.com/access_token"]
+
+    def bad(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error_type": "OAuthException", "code": 400,
+                                         "error_message": "Invalid redirect_uri"})
+
+    with pytest.raises(MetaError, match="Invalid redirect_uri"):
+        await exchange_instagram_login_code(app_id="1", app_secret="s", redirect_uri="https://x/cb",
+                                            code="abc", transport=httpx.MockTransport(bad))

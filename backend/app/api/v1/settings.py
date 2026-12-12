@@ -66,8 +66,11 @@ def integration_statuses(settings: Settings) -> IntegrationsOut:
     else:
         active = settings.llm_provider if settings.llm_provider in connected else None
     items.append(IntegrationStatus(
-        key="meta", name="Meta / Instagram", connected=meta_configured(settings),
-        detail=None if meta_configured(settings) else "Meta App ID, App Secret, Graph API versiyasi kerak",
+        key="meta", name="Meta / Instagram",
+        connected=meta_configured(settings) or bool(
+            settings.instagram_app_id and settings.instagram_app_secret.get_secret_value()),
+        detail=None if meta_configured(settings) or settings.instagram_app_id
+        else "Instagram App ID va App Secret (yoki Meta App ID, Secret, Graph API versiyasi) kerak",
     ))
     if storage_configured(settings):
         storage_ok, storage_detail = True, "Cloudflare R2 / S3"

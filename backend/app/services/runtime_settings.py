@@ -58,6 +58,12 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("meta_app_secret", "Meta App Secret", True, "meta", help="App settings → Basic"),
     FieldSpec("meta_login_url", "Unified Login URL", False, "meta", r"^https://[^\s]{10,2000}$",
               help="Use cases → Instagram → API setup with Unified login → configuration → Login URL"),
+    FieldSpec("instagram_app_id", "Instagram App ID (Instagram orqali ulash)", False, "meta",
+              r"^\d{5,30}$",
+              help="App Dashboard → Instagram → API setup with Instagram login → Business login "
+                   "settings → Instagram app ID"),
+    FieldSpec("instagram_app_secret", "Instagram App Secret", True, "meta",
+              help="O'sha joyda: Instagram app secret"),
     FieldSpec("meta_graph_api_version", "Graph API versiyasi", False, "meta", r"^v\d{1,3}\.\d$",
               help="masalan v26.0 (Meta changelog)"),
     FieldSpec("s3_endpoint_url", "S3 endpoint URL", False, "storage", r"^https://[^\s]{5,500}$",

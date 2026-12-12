@@ -83,15 +83,17 @@ class DiscoveredAccount:
 class MetaGraph:
     def __init__(self, *, version: str, token: str, host: Host, timeout: float = 30.0,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
-        if not version:
+        if not version and host == "facebook":
             raise MetaError("META_GRAPH_API_VERSION sozlanmagan")
+        # graph.instagram.com also answers unversioned calls (Instagram Login needs no version)
         self.version, self.host = version, host
         self._token = token
         self._timeout = timeout
         self._transport = transport
 
     def _url(self, path: str) -> str:
-        return f"{HOSTS[self.host]}/{self.version}/{path.lstrip('/')}"
+        prefix = f"/{self.version}" if self.version else ""  # unversioned = app's default
+        return f"{HOSTS[self.host]}{prefix}/{path.lstrip('/')}"
 
     async def request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
                       data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -421,3 +423,56 @@ async def refresh_instagram_token(token: str, *,
     if not payload.get("access_token"):
         raise MetaError("Token yangilash javobida access_token yo'q")
     return payload
+
+
+# ------------------------------------------------------------------ Instagram Login
+INSTAGRAM_AUTHORIZE_URL = "https://www.instagram.com/oauth/authorize"
+INSTAGRAM_CODE_URL = "https://api.instagram.com/oauth/access_token"
+INSTAGRAM_SCOPES = ("instagram_business_basic", "instagram_business_content_publish",
+                    "instagram_business_manage_comments", "instagram_business_manage_messages",
+                    "instagram_business_manage_insights")
+
+
+def instagram_authorize_url(*, app_id: str, redirect_uri: str, state: str) -> str:
+    """Business Login for Instagram: the owner logs in on instagram.com and grants access."""
+    from urllib.parse import urlencode
+
+    return INSTAGRAM_AUTHORIZE_URL + "?" + urlencode({
+        "client_id": app_id, "redirect_uri": redirect_uri, "response_type": "code",
+        "scope": ",".join(INSTAGRAM_SCOPES), "state": state, "enable_fb_login": "false"})
+
+
+async def exchange_instagram_login_code(*, app_id: str, app_secret: str, redirect_uri: str,
+                                        code: str,
+                                        transport: httpx.AsyncBaseTransport | None = None
+                                        ) -> dict[str, Any]:
+    """code → short-lived token (api.instagram.com) → long-lived 60-day token."""
+    code = code.removesuffix("#_")
+
+    def _payload(resp: httpx.Response) -> dict[str, Any]:
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        if isinstance(data.get("data"), list) and data["data"]:
+            data = {**data["data"][0], **{k: v for k, v in data.items() if k != "data"}}
+        if "error_message" in data and "error" not in data:
+            data = {"error": {"message": data["error_message"],
+                              "code": data.get("code") or data.get("error_type")}}
+        if resp.status_code >= 400 or "error" in data or not data.get("access_token"):
+            raise classify_error(resp.status_code,
+                                 data if "error" in data else {"error": {"message": "no access_token"}})
+        return data
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0, transport=transport) as c:
+            short = _payload(await c.post(INSTAGRAM_CODE_URL, data={
+                "client_id": app_id, "client_secret": app_secret,
+                "grant_type": "authorization_code", "redirect_uri": redirect_uri, "code": code}))
+            long = _payload(await c.get(f"{HOSTS['instagram']}/access_token", params={
+                "grant_type": "ig_exchange_token", "client_secret": app_secret,
+                "access_token": short["access_token"]}))
+    except httpx.HTTPError as exc:
+        raise MetaError("Instagram bilan bog'lanib bo'lmadi", retryable=True) from exc
+    return {"access_token": long["access_token"], "expires_in": long.get("expires_in"),
+            "permissions": short.get("permissions")}

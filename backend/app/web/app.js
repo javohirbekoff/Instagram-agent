@@ -1259,7 +1259,7 @@
       rate_limited: "Juda ko'p urinish bo'ldi. Bir daqiqadan keyin qayta urinib ko'ring.",
       instagram_denied: "Instagram ulanishi bekor qilindi.",
       state_expired: "Ulanish sessiyasi eskirdi. Qayta urinib ko'ring.",
-      meta_not_configured: "Avval Kalitlar sahifasida Meta sozlamalarini kiriting.",
+      meta_not_configured: "Avval API kalitlar → Meta bo'limida «Instagram App ID» va «Instagram App Secret» ni kiriting.",
     };
     const err = params.get("error");
     const reason = params.get("reason");
@@ -1271,7 +1271,8 @@
       email_not_verified: "Bu Google akkauntning email manzili tasdiqlanmagan.",
       google_sub_mismatch: `${who || "Bu email"} boshqa Google akkauntga bog'langan. Avval shu emailga ulangan akkaunt bilan kiring.`,
     };
-    const errText = (reason && reasonMap[reason]) || errorMap[err] || (err ? "Xatolik: " + err : "");
+    const metaMsg = params.get("msg");
+    const errText = (reason && reasonMap[reason]) || errorMap[err] || (err && metaMsg ? "Instagram ulanmadi: " + metaMsg : "") || (err ? "Xatolik: " + err : "");
     try {
       const me = await api("/api/v1/auth/me");
       state.me = me.user; state.csrf = me.csrf_token;
