@@ -121,13 +121,21 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("ai_video_model", "Gemini video modeli", False, "media", r"^[\w.\-:/]{2,100}$",
               help="gemini-omni-… yoki veo-… (aistudio.google.com/docs/models)"),
     FieldSpec("reels_voice", "Reels diktori (o'zbekcha ovoz)", False, "media",
-              choices=("madina", "sardor", "off"),
-              help="madina = ayol ovozi, sardor = erkak ovozi, off = faqat musiqa"),
+              choices=("madina", "sardor", "mine", "off"),
+              help="madina = ayol ovozi, sardor = erkak ovozi, mine = o'zingizning ovozingiz "
+                   "(ElevenLabs), off = faqat musiqa"),
     FieldSpec("azure_speech_key", "Azure Speech kaliti (diktor uchun)", True, "media",
               help="portal.azure.com → Speech service yarating → Keys and Endpoint → KEY 1. "
                    "Bepul F0 tarifi oyiga 500 000 belgigacha"),
     FieldSpec("azure_speech_region", "Azure Speech region", False, "media", r"^[a-z0-9]{3,30}$",
               help="O'sha sahifadagi Location/Region, masalan: eastus, westeurope"),
+    FieldSpec("elevenlabs_api_key", "ElevenLabs API kaliti (o'z ovozingiz uchun)", True, "media",
+              help="elevenlabs.io → Profile → API Keys. Ovoz klonlash uchun Starter yoki undan "
+                   "yuqori tarif kerak"),
+    FieldSpec("elevenlabs_voice_id", "ElevenLabs ovoz ID", False, "media", r"^[A-Za-z0-9]{10,40}$",
+              help="«Ovozimni yuklash» o'zi to'ldiradi"),
+    FieldSpec("elevenlabs_model", "ElevenLabs modeli", False, "media", r"^[\w.\-]{2,60}$",
+              help="Bo'sh = eleven_v3 (o'zbek tilida gapiradi)"),
     FieldSpec("ai_images_per_day", "Kuniga AI rasm (0–20)", False, "media", r"^\d{1,2}$",
               help="Xarajatni cheklash uchun"),
     FieldSpec("ai_videos_per_day", "Kuniga AI video (0–5)", False, "media", r"^\d$",

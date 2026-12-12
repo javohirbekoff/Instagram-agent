@@ -146,7 +146,11 @@ class Settings(BaseSettings):
     # Uzbek narrator for Reels (Azure AI Speech, uz-UZ neural voices). Empty key = music only.
     azure_speech_key: SecretStr = SecretStr("")
     azure_speech_region: str = ""  # e.g. eastus, westeurope (the Speech resource's region)
-    reels_voice: Literal["madina", "sardor", "off"] = "madina"
+    reels_voice: Literal["madina", "sardor", "mine", "off"] = "madina"
+    # "mine": the owner's own cloned voice (ElevenLabs Instant Voice Cloning)
+    elevenlabs_api_key: SecretStr = SecretStr("")
+    elevenlabs_voice_id: str = ""  # set by «Ovozimni yuklash» on the keys page
+    elevenlabs_model: str = "eleven_v3"  # speaks Uzbek
 
     # ---- S3-compatible storage ----
     s3_endpoint_url: str = ""

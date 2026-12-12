@@ -86,3 +86,45 @@ async def test_one_failed_line_does_not_stop_the_reel(monkeypatch) -> None:  # t
     monkeypatch.setattr(tts, "synthesize", fake)
     voices, err = await narrate(_settings(), ["ok", "bad"])  # type: ignore[arg-type]
     assert voices[0] and voices[1] is None and err and "limiti" in err
+
+
+def _mine(**kw):  # type: ignore[no-untyped-def]
+    return _settings(reels_voice="mine", elevenlabs_api_key=SecretStr("el-key"),
+                     elevenlabs_voice_id="abcDEF123456", elevenlabs_model="eleven_v3", **kw)
+
+
+async def test_own_voice_reads_through_elevenlabs() -> None:
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        seen.update(url=str(request.url), key=request.headers["xi-api-key"],
+                    body=_json.loads(request.content))
+        return httpx.Response(200, content=b"\x01\x00" * 2400)  # 0.1 s of raw PCM
+
+    assert tts.voice_ready(_mine())
+    data = await tts.synthesize(_mine(), "Salom #tag", transport=httpx.MockTransport(handler))
+    assert data.startswith(b"RIFF")
+    assert seen["url"].startswith("https://api.elevenlabs.io/v1/text-to-speech/abcDEF123456")
+    assert "output_format=pcm_24000" in seen["url"] and seen["key"] == "el-key"
+    assert seen["body"] == {"text": "Salom", "model_id": "eleven_v3"}
+
+
+async def test_clone_voice_returns_id_and_explains_plan_errors() -> None:
+    def ok(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/voices/add" and b"multipart" in \
+            request.headers["content-type"].encode()
+        return httpx.Response(200, json={"voice_id": "newVoice12345"})
+
+    assert await tts.clone_voice(_mine(), b"x" * 100, "me.m4a", "audio/mp4",
+                                 transport=httpx.MockTransport(ok)) == "newVoice12345"
+
+    def free(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": {"status": "can_not_use_instant_voice_cloning"}})
+
+    with pytest.raises(tts.TTSError, match="Starter"):
+        await tts.clone_voice(_mine(), b"x", "a.mp3", "audio/mpeg",
+                              transport=httpx.MockTransport(free))
+    with pytest.raises(tts.TTSError, match="ElevenLabs API kaliti"):
+        await tts.clone_voice(_settings(elevenlabs_api_key=SecretStr("")), b"x", "a", "audio/mpeg")

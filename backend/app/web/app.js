@@ -1136,6 +1136,22 @@
             el("label", { for: "k-" + f.key }, el("span", { class: "key-head" }, el("span", { text: f.label }), el("span", { class: "state" }, status, clear))),
             input,
             f.help ? el("div", { class: "help", text: f.help }) : null));
+          if (f.key === "elevenlabs_api_key") {
+            const out = el("div", { class: "help" });
+            const file = el("input", { type: "file", accept: "audio/*,.m4a,.mp3,.wav,.ogg", id: "voiceSample" });
+            form.append(el("div", { class: "cc-check" },
+              el("div", { class: "help", text: "O'z ovozingiz: 1–3 daqiqa tinch joyda, oddiy ohangda o'zbekcha gapirib yozib oling (telefon diktofoni yetarli), shu yerga yuklang. Avval ElevenLabs kalitini saqlang." }),
+              file,
+              el("button", { class: "btn sm", type: "button", onclick: (ev) => busy(ev.target, "Yuklanmoqda…", async () => {
+                if (!file.files.length) { out.replaceChildren(msg("error", "Avval audio faylni tanlang")); return; }
+                const fd = new FormData(); fd.append("file", file.files[0]);
+                try {
+                  await api("/api/v1/settings/voice-sample", { method: "POST", body: fd });
+                  await loaders.keys();
+                  show("keysMsg", "success", "Tayyor: endi Reels sizning ovozingiz bilan chiqadi.");
+                } catch (e) { out.replaceChildren(msg("error", e.message)); }
+              }) }, "Ovozimni yuklash"), out));
+          }
           if (f.key === "claude_code_enabled") {
             const out = el("div", { class: "help" });
             form.append(el("div", { class: "cc-check" },

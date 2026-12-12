@@ -1,4 +1,5 @@
-"""Uzbek narration for Reels: Azure AI Speech neural voices (uz-UZ-MadinaNeural / SardorNeural).
+"""Uzbek narration for Reels: Azure AI Speech neural voices (uz-UZ-MadinaNeural / SardorNeural),
+or the owner's own voice cloned on ElevenLabs (``reels_voice = "mine"``).
 
 Claude writes the words (the post's hook, points and call to action); this only reads them out.
 Returns 24 kHz mono 16-bit WAV. No key = no narrator (the Reel keeps its music).
@@ -24,10 +25,83 @@ class TTSError(AppError):
     code, status_code = "TTS_ERROR", 502
 
 
+ELEVEN_URL = "https://api.elevenlabs.io/v1"
+PCM_RATE = 24000
+
+
 def voice_ready(settings: Any) -> bool:
-    return (str(getattr(settings, "reels_voice", "off")) in VOICES
-            and bool(settings.azure_speech_key.get_secret_value())
+    choice = str(getattr(settings, "reels_voice", "off"))
+    if choice == "mine":
+        return (bool(settings.elevenlabs_api_key.get_secret_value())
+                and bool(settings.elevenlabs_voice_id))
+    return (choice in VOICES and bool(settings.azure_speech_key.get_secret_value())
             and bool(settings.azure_speech_region))
+
+
+def _pcm_to_wav(pcm: bytes, rate: int = PCM_RATE) -> bytes:
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm[: len(pcm) - len(pcm) % 2])
+    return out.getvalue()
+
+
+def _eleven_error(status: int, body: str) -> TTSError:
+    low = body.lower()
+    if "can_not_use_instant_voice_cloning" in low or "subscription" in low:
+        return TTSError("Ovoz klonlash ElevenLabs'ning bepul tarifida yo'q: Starter yoki "
+                        "undan yuqori tarif kerak.")
+    if status == 401 or "invalid_api_key" in low:
+        return TTSError("ElevenLabs API kaliti noto'g'ri: API kalitlar → «ElevenLabs API kaliti».")
+    if "quota" in low or "credits" in low or status == 429:
+        return TTSError("ElevenLabs limiti tugadi (oylik belgilar). Tarifni tekshiring.")
+    if "voice_not_found" in low:
+        return TTSError("ElevenLabs'da bu ovoz topilmadi: ovozingizni qayta yuklang.")
+    return TTSError(f"ElevenLabs xatosi ({status})")
+
+
+async def _eleven_speak(settings: Any, words: str,
+                        transport: httpx.AsyncBaseTransport | None) -> bytes:
+    url = f"{ELEVEN_URL}/text-to-speech/{settings.elevenlabs_voice_id}"
+    body = {"text": words[:2000], "model_id": settings.elevenlabs_model or "eleven_v3"}
+    try:
+        async with httpx.AsyncClient(timeout=60.0, transport=transport) as c:
+            resp = await c.post(url, params={"output_format": f"pcm_{PCM_RATE}"}, json=body,
+                                headers={"xi-api-key": settings.elevenlabs_api_key
+                                         .get_secret_value()})
+    except httpx.HTTPError as exc:
+        raise TTSError("ElevenLabs bilan bog'lanib bo'lmadi") from exc
+    if resp.status_code >= 400 or not resp.content:
+        raise _eleven_error(resp.status_code, resp.text[:500])
+    return _pcm_to_wav(resp.content)
+
+
+async def clone_voice(settings: Any, sample: bytes, filename: str, content_type: str, *,
+                      transport: httpx.AsyncBaseTransport | None = None) -> str:
+    """The owner's recording -> an ElevenLabs voice id (Instant Voice Cloning)."""
+    key = settings.elevenlabs_api_key.get_secret_value()
+    if not key:
+        raise TTSError("Avval API kalitlar → «ElevenLabs API kaliti» ni kiriting va saqlang.")
+    try:
+        async with httpx.AsyncClient(timeout=120.0, transport=transport) as c:
+            resp = await c.post(f"{ELEVEN_URL}/voices/add", headers={"xi-api-key": key},
+                                data={"name": "Xasan AI diktor", "remove_background_noise": "true",
+                                      "description": "Reels narrator (owner's own voice)"},
+                                files={"files": (filename or "voice", sample,
+                                                 content_type or "application/octet-stream")})
+    except httpx.HTTPError as exc:
+        raise TTSError("ElevenLabs bilan bog'lanib bo'lmadi") from exc
+    if resp.status_code >= 400:
+        raise _eleven_error(resp.status_code, resp.text[:500])
+    voice_id = str((resp.json() or {}).get("voice_id") or "")
+    if not voice_id:
+        raise TTSError("ElevenLabs ovoz ID qaytarmadi")
+    return voice_id
 
 
 def speakable(text: str) -> str:
@@ -50,6 +124,8 @@ async def synthesize(settings: Any, text: str, *,
     words = speakable(text)
     if not words:
         raise TTSError("Diktor uchun matn bo'sh")
+    if str(settings.reels_voice) == "mine":
+        return await _eleven_speak(settings, words, transport)
     voice = VOICES.get(str(settings.reels_voice), VOICES["madina"])
     region = str(settings.azure_speech_region).strip().lower()
     url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
@@ -72,5 +148,5 @@ async def synthesize(settings: Any, text: str, *,
     return resp.content
 
 
-__all__ = ["OUTPUT_FORMAT", "TTSError", "VOICES", "speakable", "ssml", "synthesize",
-           "voice_ready"]
+__all__ = ["OUTPUT_FORMAT", "TTSError", "VOICES", "clone_voice", "speakable", "ssml",
+           "synthesize", "voice_ready"]
