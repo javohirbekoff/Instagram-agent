@@ -146,7 +146,9 @@ class Settings(BaseSettings):
     # Uzbek narrator for Reels (Azure AI Speech, uz-UZ neural voices). Empty key = music only.
     azure_speech_key: SecretStr = SecretStr("")
     azure_speech_region: str = ""  # e.g. eastus, westeurope (the Speech resource's region)
-    reels_voice: Literal["madina", "sardor", "mine", "off"] = "madina"
+    reels_voice: Literal["madina", "sardor", "gemini", "mine", "off"] = "madina"
+    gemini_tts_model: str = "gemini-3.8-flash-tts"  # "gemini": needs GEMINI_API_KEY
+    gemini_tts_voice: str = "Kore"
     # "mine": the owner's own cloned voice (ElevenLabs Instant Voice Cloning)
     elevenlabs_api_key: SecretStr = SecretStr("")
     elevenlabs_voice_id: str = ""  # set by «Ovozimni yuklash» on the keys page

@@ -121,9 +121,14 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("ai_video_model", "Gemini video modeli", False, "media", r"^[\w.\-:/]{2,100}$",
               help="gemini-omni-… yoki veo-… (aistudio.google.com/docs/models)"),
     FieldSpec("reels_voice", "Reels diktori (o'zbekcha ovoz)", False, "media",
-              choices=("madina", "sardor", "mine", "off"),
+              choices=("madina", "sardor", "gemini", "mine", "off"),
               help="madina = ayol ovozi, sardor = erkak ovozi (bepul, kalitsiz ishlaydi), "
+                   "gemini = Gemini ovozi (AI bo'limidagi Gemini API key bilan), "
                    "mine = o'zingizning ovozingiz (ElevenLabs, pullik), off = faqat musiqa"),
+    FieldSpec("gemini_tts_voice", "Gemini diktor ovozi", False, "media", r"^[A-Za-z]{2,30}$",
+              help="Bo'sh = Kore (ayol). Boshqalar: Puck, Charon, Aoede, Fenrir"),
+    FieldSpec("gemini_tts_model", "Gemini ovoz modeli", False, "media", r"^[\w.\-]{2,80}$",
+              help="Bo'sh = gemini-3.8-flash-tts"),
     FieldSpec("azure_speech_key", "Azure Speech kaliti (ixtiyoriy)", True, "media",
               help="Shart emas: diktor kalitsiz ham ishlaydi. Kalit bo'lsa, rasmiy Azure orqali "
                    "barqarorroq. portal.azure.com → Speech (Free F0) → Keys and Endpoint → KEY 1"),

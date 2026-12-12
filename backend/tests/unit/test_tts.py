@@ -159,3 +159,37 @@ async def test_clone_voice_returns_id_and_explains_plan_errors() -> None:
                               transport=httpx.MockTransport(free))
     with pytest.raises(tts.TTSError, match="ElevenLabs API kaliti"):
         await tts.clone_voice(_settings(elevenlabs_api_key=SecretStr("")), b"x", "a", "audio/mpeg")
+
+
+async def test_gemini_voice_and_fallback(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import base64
+    import json as _json
+
+    s = _settings(reels_voice="gemini", gemini_api_key=SecretStr("g-key"),
+                  gemini_tts_model="", gemini_tts_voice="Puck")
+    seen = {}
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        seen.update(url=str(request.url), key=request.headers["x-goog-api-key"],
+                    body=_json.loads(request.content))
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"inlineData": {
+            "mimeType": "audio/L16;codec=pcm;rate=24000",
+            "data": base64.b64encode(b"\x00\x01" * 2400).decode()}}]}}]})
+
+    wav = await tts.synthesize(s, "Salom", transport=httpx.MockTransport(ok))
+    assert wav.startswith(b"RIFF") and "gemini-3.8-flash-tts:generateContent" in seen["url"]
+    assert seen["key"] == "g-key"
+    cfg = seen["body"]["generationConfig"]
+    assert cfg["responseModalities"] == ["AUDIO"]
+    assert cfg["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Puck"
+
+    used = {}
+
+    async def edge(words, voice):  # type: ignore[no-untyped-def]
+        used["voice"] = voice
+        return b"RIFFedge"
+
+    monkeypatch.setattr(tts, "_edge_speak", edge)
+    out = await tts.synthesize(s, "Salom", transport=httpx.MockTransport(
+        lambda r: httpx.Response(429)))
+    assert out == b"RIFFedge" and used["voice"] == "uz-UZ-MadinaNeural"

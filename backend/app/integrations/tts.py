@@ -32,6 +32,8 @@ PCM_RATE = 24000
 
 def voice_ready(settings: Any) -> bool:
     choice = str(getattr(settings, "reels_voice", "off"))
+    if choice == "gemini":
+        return True  # without a Gemini key it falls back to the free Madina voice
     if choice == "mine":
         return (bool(settings.elevenlabs_api_key.get_secret_value())
                 and bool(settings.elevenlabs_voice_id))
@@ -126,6 +128,45 @@ async def _eleven_speak(settings: Any, words: str,
     return _pcm_to_wav(resp.content)
 
 
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+async def _gemini_speak(settings: Any, words: str,
+                        transport: httpx.AsyncBaseTransport | None) -> bytes:
+    """Gemini speech generation (Gemini API key from aistudio.google.com)."""
+    import base64
+
+    model = (settings.gemini_tts_model or "gemini-3.8-flash-tts").strip()
+    body = {
+        "contents": [{"parts": [{"text": "O'zbek tilida, iliq va jonli ohangda, aniq talaffuz "
+                                          f"bilan o'qing: {words[:1500]}"}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {
+                "voiceName": (settings.gemini_tts_voice or "Kore").strip()}}}},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=60.0, transport=transport) as c:
+            resp = await c.post(GEMINI_URL.format(model=model), json=body, headers={
+                "x-goog-api-key": settings.gemini_api_key.get_secret_value()})
+    except httpx.HTTPError as exc:
+        raise TTSError("Gemini bilan bog'lanib bo'lmadi") from exc
+    if resp.status_code >= 400:
+        raise TTSError(f"Gemini ovoz xatosi ({resp.status_code})")
+    try:
+        part = resp.json()["candidates"][0]["content"]["parts"][0]["inlineData"]
+        audio = base64.b64decode(part["data"])
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise TTSError("Gemini ovoz qaytarmadi") from exc
+    if audio.startswith(b"RIFF"):
+        return audio
+    rate = PCM_RATE
+    m = re.search(r"rate=(\d+)", str(part.get("mimeType") or ""))
+    if m:
+        rate = int(m.group(1))
+    return _pcm_to_wav(audio, rate)
+
+
 async def clone_voice(settings: Any, sample: bytes, filename: str, content_type: str, *,
                       transport: httpx.AsyncBaseTransport | None = None) -> str:
     """The owner's recording -> an ElevenLabs voice id (Instant Voice Cloning)."""
@@ -171,6 +212,13 @@ async def synthesize(settings: Any, text: str, *,
         raise TTSError("Diktor uchun matn bo'sh")
     if str(settings.reels_voice) == "mine":
         return await _eleven_speak(settings, words, transport)
+    if str(settings.reels_voice) == "gemini":
+        if settings.gemini_api_key.get_secret_value():
+            try:
+                return await _gemini_speak(settings, words, transport)
+            except TTSError:
+                pass  # quota / model change: the free voice still reads the line
+        return await _edge_speak(words[:1500], VOICES["madina"])
     voice = VOICES.get(str(settings.reels_voice), VOICES["madina"])
     if not _azure_ready(settings):
         return await _edge_speak(words[:1500], voice)
