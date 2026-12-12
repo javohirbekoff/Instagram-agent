@@ -770,7 +770,7 @@
     $("cmdOut").replaceChildren(el("div", { class: "cmd-run" }, el("span", { class: "spin", "aria-hidden": "true" }),
       el("div", {}, el("b", { text: "Agent buyruqni tahlil qilmoqda…" }), el("div", { class: "muted", text: "Odatda 20–90 soniya. Sahifani yopsangiz ham ish davom etadi." }))));
     try {
-      const { job_id } = await api("/api/v1/agent/command", { method: "POST", body: { command: text } });
+      const { job_id } = await api("/api/v1/agent/command", { method: "POST", body: { text } });
       watchJob(job_id, btn);
     } catch (e) { btn.disabled = false; show("cmdOut", "error", e.message); }
   });
