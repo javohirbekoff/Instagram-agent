@@ -174,6 +174,22 @@ def dm_items(conversations: list[dict[str, Any]], *, ig_user_id: str, username: 
     return out
 
 
+def prompt_id(it: Incoming, n: int) -> str:
+    """The id the AI sees: Direct message ids are ~200 characters, too long to copy back
+    reliably, so they get a short alias (m1, m2, ...)."""
+    return it.external_id if len(it.external_id) <= 64 else f"m{n + 1}"
+
+
+def decisions_for(items: list[Incoming], batch: ReplyBatch) -> dict[str, ReplyDecision]:
+    by_id = {d.id: d for d in batch.items}
+    out = {}
+    for n, it in enumerate(items):
+        d = by_id.get(prompt_id(it, n))
+        if d is not None:
+            out[it.external_id] = d
+    return out
+
+
 def reply_prompt(items: list[Incoming], settings: Settings, username: str) -> str:
     cfg = config_from(settings)
     knowledge = (settings.replies_knowledge or "").strip()[:4000]
@@ -203,8 +219,8 @@ def reply_prompt(items: list[Incoming], settings: Settings, username: str) -> st
         "",
         "ITEMS:",
     ]
-    for it in items:
-        lines.append(f"[id={it.external_id}] {KIND_UZ[it.kind]} from @{it.author_username or '?'}"
+    for n, it in enumerate(items):
+        lines.append(f"[id={prompt_id(it, n)}] {KIND_UZ[it.kind]} from @{it.author_username or '?'}"
                      + (f" | {it.context}" if it.context else ""))
         lines.append(f"  text: {it.text}")
     lines.append("\nReturn one entry in items for every id above.")
@@ -370,7 +386,7 @@ async def _cycle(db: AsyncSession, settings: Settings, redis: Any, llm: LLMProvi
         except AppError as exc:
             stats.problems.append(f"AI javob yozmadi: {exc.message}")
             continue
-        decisions = {d.id: d for d in batch.items}
+        decisions = decisions_for(fresh, batch)
         await _send_all(db, redis, account, graph, dm, fresh, decisions, now, stats)
     if stats.replied or stats.needs_owner:
         parts = []
