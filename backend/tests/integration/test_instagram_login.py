@@ -134,7 +134,7 @@ async def test_business_login_url_opens_the_plain_facebook_dialog(app_client) ->
     client, google = app_client
     h = await _admin(client, google)
     login = ("https://business.facebook.com/dialog/oauth?client_id=999000&config_id=2355"
-             "&display=page&extras=%7B%7D&response_type=token&redirect_uri=https%3A%2F%2Fx.y%2Fcb")
+             "&display=popup&extras=%7B%7D&response_type=token&redirect_uri=https%3A%2F%2Fx.y%2Fcb")
     r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
         "meta_app_id": "999000", "meta_app_secret": "meta-secret", "meta_login_url": login}})
     assert r.status_code == 200, r.text
@@ -143,4 +143,5 @@ async def test_business_login_url_opens_the_plain_facebook_dialog(app_client) ->
     q = parse_qs(loc.query)
     assert loc.netloc == "www.facebook.com" and loc.path == "/v26.0/dialog/oauth"
     assert q["config_id"] == ["2355"] and q["response_type"] == ["code"]
+    assert q["display"] == ["page"]
     assert q["redirect_uri"][0].endswith("/api/v1/instagram/oauth/callback") and q["state"][0]
