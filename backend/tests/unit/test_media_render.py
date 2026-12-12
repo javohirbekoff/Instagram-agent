@@ -105,3 +105,42 @@ async def test_clip_reel_with_and_without_audio(tmp_path) -> None:  # type: igno
         v = await mr.render_clip_reel(clip.read_bytes(), card, seed="s")
         assert (v.width, v.height) == (1080, 1920) and 4000 <= v.duration_ms <= 6000
         assert v.data[4:8] == b"ftyp"
+
+
+def _loudness(video: bytes, tmp_path) -> float:  # type: ignore[no-untyped-def]
+    import re
+    import subprocess
+
+    path = tmp_path / "check.mp4"
+    path.write_bytes(video)
+    err = subprocess.run([mr.ffmpeg_path(), "-hide_banner", "-i", str(path), "-map", "0:a",
+                          "-af", "volumedetect", "-f", "null", "-"],
+                         capture_output=True, text=True, check=True).stderr
+    return float(re.search(r"mean_volume: (-?[\d.]+) dB", err).group(1))  # type: ignore[union-attr]
+
+
+@pytest.mark.skipif(mr.ffmpeg_path() is None, reason="ffmpeg not installed")
+async def test_reels_have_real_music_not_silence(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import subprocess
+
+    scenes = [mr.CardText("Birinchi sahna", ("Bir",)), mr.CardText("Ikkinchi sahna", ("Ikki",))]
+    reel = await mr.render_reel(scenes, seed="music")
+    assert _loudness(reel.data, tmp_path) > -35  # silence would be about -91 dB
+
+    silent = tmp_path / "s.mp4"
+    subprocess.run([mr.ffmpeg_path(), "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=s=720x1280:d=5:r=24", "-pix_fmt", "yuv420p", str(silent)], check=True)
+    clip = await mr.render_clip_reel(silent.read_bytes(), mr.CardText("Hook"), seed="s")
+    assert _loudness(clip.data, tmp_path) > -35
+
+
+def test_music_is_seeded_and_sized() -> None:
+    import io as _io
+    import wave as _wave
+
+    from app.services.music import RATE, compose
+
+    a, b = compose(3, "x"), compose(3, "y")
+    assert a == compose(3, "x") and a != b
+    with _wave.open(_io.BytesIO(a)) as w:
+        assert w.getframerate() == RATE and abs(w.getnframes() - 3 * RATE) <= 1
