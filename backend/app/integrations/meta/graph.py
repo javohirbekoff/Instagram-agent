@@ -252,6 +252,9 @@ class MetaGraph:
             return parse(await self.get(f"{media_id}/insights", metric=",".join(metrics)))
         except MetaTokenInvalid:
             raise
+        except MetaPermissionError as exc:
+            if "permission" in exc.message.lower() or exc.meta_code == 10:
+                raise  # no insights permission: asking metric by metric will not help
         except MetaError as exc:
             if exc.retryable:
                 raise
@@ -285,6 +288,7 @@ class MetaGraph:
                 if row.get("name") and isinstance(value, int | float):
                     out[str(row["name"])] = float(value)
 
+        last: MetaError | None = None
         try:
             parse(await self.get(f"{ig_user_id}/insights", metric=",".join(metrics),
                                  period="day", metric_type="total_value", since=since,
@@ -295,6 +299,9 @@ class MetaGraph:
         except MetaError as exc:
             if exc.retryable:
                 raise
+            last = exc
+        if isinstance(last, MetaPermissionError):
+            raise last  # no insights permission: every metric would fail the same way
         for metric in metrics:  # one unsupported metric fails the whole request: go one by one
             try:
                 parse(await self.get(f"{ig_user_id}/insights", metric=metric, period="day",
@@ -304,6 +311,9 @@ class MetaGraph:
             except MetaError as exc:
                 if exc.retryable:
                     raise
+                last = exc
+        if not out and last is not None:
+            raise last  # say why instead of showing empty numbers
         return out
 
     async def reach_series(self, ig_user_id: str, *, since: int, until: int

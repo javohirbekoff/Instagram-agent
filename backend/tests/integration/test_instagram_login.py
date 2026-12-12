@@ -53,3 +53,36 @@ async def test_instagram_login_connects_the_account(app_client, monkeypatch) -> 
     r = await client.get("/api/v1/instagram/oauth/callback",
                          params={"code": "abc", "state": q["state"][0]}, follow_redirects=False)
     assert "state_expired" in r.headers["location"]
+
+
+async def test_unified_login_button_connects_via_facebook(app_client, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    client, google = app_client
+    h = await _admin(client, google)
+    login = ("https://www.facebook.com/v26.0/dialog/oauth?client_id=999&config_id=55"
+             "&response_type=code&redirect_uri=https%3A%2F%2Fold.example%2Fcb&state=x")
+    r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "meta_app_id": "999000", "meta_app_secret": "meta-secret",
+        "meta_graph_api_version": "v26.0", "meta_login_url": login}})
+    assert r.status_code == 200, r.text
+    r = await client.get("/api/v1/instagram/oauth/start", follow_redirects=False)
+    loc = urlsplit(r.headers["location"])
+    q = parse_qs(loc.query)
+    assert loc.netloc == "www.facebook.com" and q["config_id"] == ["55"]
+    assert q["redirect_uri"][0].endswith("/api/v1/instagram/oauth/callback")
+    assert q["state"] != ["x"]
+
+    async def exchange(*, version, app_id, app_secret, redirect_uri, code):  # type: ignore[no-untyped-def]
+        assert (version, app_id, app_secret, code) == ("v26.0", "999000", "meta-secret", "c1")
+        return {"access_token": "EAA" + "s" * 40}
+
+    async def discover(self):  # type: ignore[no-untyped-def]
+        assert self.host == "facebook"
+        return [DiscoveredAccount("1790", "brand.uz", "Brand", None, "facebook")]
+
+    monkeypatch.setattr(ig_api, "exchange_unified_login_code", exchange)
+    monkeypatch.setattr(MetaGraph, "discover_accounts", discover)
+    r = await client.get("/api/v1/instagram/oauth/callback",
+                         params={"code": "c1", "state": q["state"][0]}, follow_redirects=False)
+    assert r.headers["location"] == "/?view=accounts&connected=1"
+    accounts = (await client.get("/api/v1/instagram/accounts")).json()
+    assert [(a["username"], a["login_type"]) for a in accounts] == [("brand.uz", "facebook_login")]
