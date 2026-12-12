@@ -38,11 +38,42 @@ def test_speakable_drops_emoji_tags_and_links() -> None:
     assert "&lt;" in tts.ssml("a < b", "uz-UZ-SardorNeural")
 
 
-def test_voice_ready_needs_key_region_and_voice() -> None:
+def test_voice_works_without_any_key() -> None:
     assert tts.voice_ready(_settings())
+    assert tts.voice_ready(_settings(azure_speech_key=SecretStr(""), azure_speech_region=""))
     assert not tts.voice_ready(_settings(reels_voice="off"))
-    assert not tts.voice_ready(_settings(azure_speech_key=SecretStr("")))
-    assert not tts.voice_ready(_settings(azure_speech_region=""))
+    assert not tts.voice_ready(_settings(reels_voice="mine", elevenlabs_api_key=SecretStr(""),
+                                         elevenlabs_voice_id=""))
+
+
+async def test_free_edge_voice_without_key(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import subprocess
+
+    from app.services.media_render import ffmpeg_path
+
+    if ffmpeg_path() is None:
+        pytest.skip("ffmpeg not installed")
+    mp3 = subprocess.run([ffmpeg_path(), "-loglevel", "error", "-f", "lavfi", "-i",
+                          "sine=d=1", "-f", "mp3", "pipe:1"], capture_output=True,
+                         check=True).stdout
+    seen = {}
+
+    class FakeCommunicate:
+        def __init__(self, text, voice, **kw):  # type: ignore[no-untyped-def]
+            seen.update(text=text, voice=voice)
+
+        async def stream(self):  # type: ignore[no-untyped-def]
+            yield {"type": "WordBoundary"}
+            yield {"type": "audio", "data": mp3}
+
+    import edge_tts
+
+    monkeypatch.setattr(edge_tts, "Communicate", FakeCommunicate)
+    s = _settings(reels_voice="sardor", azure_speech_key=SecretStr(""), azure_speech_region="")
+    wav = await tts.synthesize(s, "Salom 🔥 #tag")
+    assert wav.startswith(b"RIFF") and seen == {"text": "Salom", "voice": "uz-UZ-SardorNeural"}
+    with wave.open(io.BytesIO(wav)) as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (24000, 1, 2)
 
 
 async def test_synthesize_sends_uzbek_ssml() -> None:
@@ -68,10 +99,10 @@ async def test_wrong_key_says_where_to_fix() -> None:
         await tts.synthesize(_settings(), "Salom", transport=transport)
 
 
-async def test_no_key_means_music_only() -> None:
+async def test_voice_off_means_music_only() -> None:
     from app.services.autopilot import narrate
 
-    voices, err = await narrate(_settings(azure_speech_key=SecretStr("")), ["a", "b"])  # type: ignore[arg-type]
+    voices, err = await narrate(_settings(reels_voice="off"), ["a", "b"])  # type: ignore[arg-type]
     assert voices == [None, None] and err is None
 
 

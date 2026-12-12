@@ -1,8 +1,9 @@
-"""Uzbek narration for Reels: Azure AI Speech neural voices (uz-UZ-MadinaNeural / SardorNeural),
-or the owner's own voice cloned on ElevenLabs (``reels_voice = "mine"``).
+"""Uzbek narration for Reels with the uz-UZ neural voices (Madina / Sardor): free through
+edge-tts with no key, or through Azure AI Speech when a key is set; or the owner's own voice
+cloned on ElevenLabs (``reels_voice = "mine"``).
 
 Claude writes the words (the post's hook, points and call to action); this only reads them out.
-Returns 24 kHz mono 16-bit WAV. No key = no narrator (the Reel keeps its music).
+Returns 24 kHz mono 16-bit WAV. If a line fails, that scene just keeps its music.
 """
 
 from __future__ import annotations
@@ -34,8 +35,52 @@ def voice_ready(settings: Any) -> bool:
     if choice == "mine":
         return (bool(settings.elevenlabs_api_key.get_secret_value())
                 and bool(settings.elevenlabs_voice_id))
-    return (choice in VOICES and bool(settings.azure_speech_key.get_secret_value())
-            and bool(settings.azure_speech_region))
+    return choice in VOICES  # Azure key if set, otherwise the free Edge voices (no key)
+
+
+def _azure_ready(settings: Any) -> bool:
+    return bool(settings.azure_speech_key.get_secret_value()) and bool(
+        settings.azure_speech_region)
+
+
+async def _to_wav(audio: bytes) -> bytes:
+    """Any audio (MP3 from Edge) -> 24 kHz mono 16-bit WAV, the format the Reel mixer takes."""
+    import asyncio
+
+    from app.services.media_render import ffmpeg_path
+
+    exe = ffmpeg_path()
+    if exe is None:
+        raise TTSError("Serverda FFmpeg yo'q")
+    proc = await asyncio.create_subprocess_exec(
+        exe, "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar",
+        str(PCM_RATE), "-sample_fmt", "s16", "-f", "wav", "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(audio), timeout=60)
+    if proc.returncode != 0 or not out.startswith(b"RIFF"):
+        raise TTSError("Diktor ovozini o'girib bo'lmadi")
+    return out
+
+
+async def _edge_speak(words: str, voice: str) -> bytes:
+    """Free narrator, no key: the same uz-UZ neural voices through Microsoft Edge's read-aloud
+    service (edge-tts). Unofficial, so it may stop working; an Azure key is the steady path."""
+    try:
+        import edge_tts
+    except ImportError as exc:  # pragma: no cover - installed with the app
+        raise TTSError("edge-tts o'rnatilmagan") from exc
+    audio = bytearray()
+    try:
+        async for chunk in edge_tts.Communicate(words, voice, rate="+5%").stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                audio += chunk["data"]
+    except Exception as exc:  # network / service change: the Reel keeps its music
+        raise TTSError("Bepul diktor xizmati javob bermadi. Keyinroq yana urinadi; doimiy "
+                       "ishlashi uchun Azure Speech kalitini kiritish mumkin.") from exc
+    if not audio:
+        raise TTSError("Bepul diktor ovoz qaytarmadi")
+    return await _to_wav(bytes(audio))
 
 
 def _pcm_to_wav(pcm: bytes, rate: int = PCM_RATE) -> bytes:
@@ -127,6 +172,8 @@ async def synthesize(settings: Any, text: str, *,
     if str(settings.reels_voice) == "mine":
         return await _eleven_speak(settings, words, transport)
     voice = VOICES.get(str(settings.reels_voice), VOICES["madina"])
+    if not _azure_ready(settings):
+        return await _edge_speak(words[:1500], voice)
     region = str(settings.azure_speech_region).strip().lower()
     url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
     headers = {"Ocp-Apim-Subscription-Key": settings.azure_speech_key.get_secret_value(),

@@ -122,11 +122,11 @@ FIELDS: tuple[FieldSpec, ...] = (
               help="gemini-omni-… yoki veo-… (aistudio.google.com/docs/models)"),
     FieldSpec("reels_voice", "Reels diktori (o'zbekcha ovoz)", False, "media",
               choices=("madina", "sardor", "mine", "off"),
-              help="madina = ayol ovozi, sardor = erkak ovozi, mine = o'zingizning ovozingiz "
-                   "(ElevenLabs), off = faqat musiqa"),
-    FieldSpec("azure_speech_key", "Azure Speech kaliti (diktor uchun)", True, "media",
-              help="portal.azure.com → Speech service yarating → Keys and Endpoint → KEY 1. "
-                   "Bepul F0 tarifi oyiga 500 000 belgigacha"),
+              help="madina = ayol ovozi, sardor = erkak ovozi (bepul, kalitsiz ishlaydi), "
+                   "mine = o'zingizning ovozingiz (ElevenLabs, pullik), off = faqat musiqa"),
+    FieldSpec("azure_speech_key", "Azure Speech kaliti (ixtiyoriy)", True, "media",
+              help="Shart emas: diktor kalitsiz ham ishlaydi. Kalit bo'lsa, rasmiy Azure orqali "
+                   "barqarorroq. portal.azure.com → Speech (Free F0) → Keys and Endpoint → KEY 1"),
     FieldSpec("azure_speech_region", "Azure Speech region", False, "media", r"^[a-z0-9]{3,30}$",
               help="O'sha sahifadagi Location/Region, masalan: eastus, westeurope"),
     FieldSpec("elevenlabs_api_key", "ElevenLabs API kaliti (o'z ovozingiz uchun)", True, "media",
