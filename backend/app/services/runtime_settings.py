@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, parse_email_list
 from app.core.crypto import CryptoError, TokenCipher
 from app.core.errors import ValidationFailed
+
+KNOWLEDGE_MAX = 30_000  # «Agent biladigan ma'lumotlar»: room for a full FAQ / price list
 from app.models import SystemSetting
 
 
@@ -151,9 +153,9 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("replies_dms", "Direct xabarlarga avtomatik javob", False, "replies",
               choices=("on", "off"), help="on = agent Direct'ga yozganlarga javob beradi (24 soat ichida)"),
     FieldSpec("replies_knowledge", "Agent biladigan ma'lumotlar", False, "replies",
-              r"^[^<>]{3,4000}$",
-              help="Narxlar, manzil, ish vaqti, telefon, ko'p beriladigan savollar. Agent faqat "
-                   "shularga tayanadi, bilmagan narsasini o'ylab topmaydi"),
+              r"^[^<>]{3,%d}$" % KNOWLEDGE_MAX,
+              help="Narxlar, manzil, ish vaqti, telefon, savol-javoblar (30 000 belgigacha). Agent "
+                   "faqat shularga tayanadi, bilmagan narsasini o'ylab topmaydi"),
     FieldSpec("replies_per_hour", "Soatiga ko'pi bilan javob", False, "replies", r"^\d{1,2}$",
               help="0–60. Spam deb hisoblanmaslik uchun chegara"),
 )
@@ -174,7 +176,7 @@ def _cipher(base: Settings) -> TokenCipher:
 
 def validate_value(spec: FieldSpec, value: str) -> str:
     value = value.strip()
-    if len(value) > 4000:
+    if len(value) > (KNOWLEDGE_MAX if spec.key == "replies_knowledge" else 4000):
         raise ValidationFailed(f"{spec.label}: too long")
     if spec.choices and value not in spec.choices:
         raise ValidationFailed(f"{spec.label}: must be one of {', '.join(spec.choices)}")

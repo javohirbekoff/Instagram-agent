@@ -175,3 +175,26 @@ async def voice_sample(actor: SuperAdmin, db: DbDep, base: SettingsDep,
                  data={"keys": ["elevenlabs_voice_id", "reels_voice"]})
     await db.commit()
     return {"voice_id": voice_id, "reels_voice": "mine"}
+
+
+@router.post("/knowledge-file", dependencies=[Csrf])
+async def knowledge_file(actor: SuperAdmin, db: DbDep, base: SettingsDep,
+                         settings: EffectiveSettingsDep, request: Request,
+                         file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    """Add a file (.txt/.md/.csv/.docx/.pdf) to «Agent biladigan ma'lumotlar».
+    The text is read here and appended; the file itself is not stored."""
+    from app.services.knowledge import MAX_FILE, extract_text, merge
+    from app.services.runtime_settings import KNOWLEDGE_MAX
+
+    data = await file.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
+        raise ValidationFailed("Fayl juda katta (10 MB gacha).")
+    added = extract_text(file.filename or "", data)
+    combined = merge(settings.replies_knowledge, added, KNOWLEDGE_MAX)
+    actor_id = actor.id
+    await save_values(db, base, {"replies_knowledge": combined}, actor_id)
+    record_audit(db, "setting_changed", actor_user_id=actor_id, ip=client_ip(request),
+                 data={"keys": ["replies_knowledge"]})
+    await db.commit()
+    return {"added": len(added), "total": len(combined), "limit": KNOWLEDGE_MAX,
+            "replies_knowledge": combined}

@@ -20,7 +20,8 @@ dependencies = [
     "boto3>=1.35,<2",
     "pillow>=11,<13",
     "cairosvg>=2.7,<3",  # rasterises the SVG illustrations Claude draws (needs libcairo2)
-    "edge-tts>=7.0,<8",  # free uz-UZ narrator for Reels (no key)
+    "edge-tts>=7.0,<8",
+    "pypdf>=5.0,<8",  # read PDF files for the reply knowledge base  # free uz-UZ narrator for Reels (no key)
     "fakeredis>=2.26",  # only used when REDIS_URL=memory:// (local development)
 ]
 
