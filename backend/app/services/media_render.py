@@ -27,6 +27,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from app.core.errors import AppError
+from app.services.music import compose as compose_music
 
 FEED_SIZE = (1080, 1350)
 STORY_SIZE = (1080, 1920)
@@ -306,7 +307,7 @@ def scene_durations(scenes: list[CardText]) -> list[float]:
 
 async def render_reel(scenes: list[CardText], *, seed: str,
                       time_limit: float = 240) -> RenderedVideo:
-    """Scenes -> 1080x1920 MP4 with soft fades and a silent AAC track."""
+    """Scenes -> 1080x1920 MP4 with soft fades and its own background music (AAC)."""
     if not 2 <= len(scenes) <= 8:
         raise RenderError("Reels uchun 2–8 sahna kerak")
     exe = ffmpeg_path()
@@ -321,7 +322,9 @@ async def render_reel(scenes: list[CardText], *, seed: str,
             path = Path(tmp) / f"s{i}.png"
             path.write_bytes(png)
             args += ["-loop", "1", "-framerate", "30", "-t", f"{dur}", "-i", str(path)]
-        args += ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=r=44100:cl=stereo"]
+        music = Path(tmp) / "music.wav"
+        music.write_bytes(await asyncio.to_thread(compose_music, total + 0.5, seed))
+        args += ["-i", str(music)]
         chains = []
         for i, dur in enumerate(durations):
             chains.append(
@@ -465,7 +468,7 @@ async def _duration_ms(path: Path) -> int | None:
 async def render_clip_reel(clip: bytes, card: CardText, *, seed: str,
                            time_limit: float = 240) -> RenderedVideo:
     """AI clip -> Instagram-ready Reel: 1080x1920, 30 fps, H.264 High, AAC, the hook shown for
-    the first 3.5 s. Keeps the clip's own sound; adds a silent track when it has none."""
+    the first 3.5 s. Keeps the clip's own sound; adds background music when it has none."""
     exe = ffmpeg_path()
     if exe is None:
         raise RenderError("Serverda FFmpeg o'rnatilmagan — Reels yaratib bo'lmaydi")
@@ -486,9 +489,12 @@ async def render_clip_reel(clip: bytes, card: CardText, *, seed: str,
         code, err = await _run_ffmpeg(
             [*base, "-filter_complex", graph, "-map", "[outv]", "-map", "0:a:0", *common],
             time_limit)
-        if code != 0 or not out.is_file():  # the clip has no audio stream: add silence
+        if code != 0 or not out.is_file():  # the clip has no audio stream: add music
+            seconds = (await _duration_ms(src) or 30000) / 1000
+            music = Path(tmp) / "music.wav"
+            music.write_bytes(await asyncio.to_thread(compose_music, seconds + 0.5, seed))
             code, err = await _run_ffmpeg(
-                [*base, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-filter_complex",
+                [*base, "-i", str(music), "-filter_complex",
                  graph, "-map", "[outv]", "-map", "2:a", *common], time_limit)
         if code != 0 or not out.is_file():
             raise RenderError("FFmpeg xatosi: " + err)
