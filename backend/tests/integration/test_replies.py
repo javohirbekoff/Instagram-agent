@@ -18,6 +18,9 @@ from tests.integration.test_scheduler import _setup
 
 pytestmark = pytest.mark.db
 ME = "xasan_test"  # username of the fake account, id 17841
+# real Instagram Direct message ids are ~200 characters long
+D2 = "aWdfZAG1faXRlbToxOklHTWVzc2FnZAUlEOjE3ODQx" + "NTIzNjE1NjYzNjk6MzQwMjgyMzY2ODQx" * 5
+
 
 
 def _iso(delta: timedelta) -> str:
@@ -74,7 +77,7 @@ class FakeIG:
         ]}
         self.convs = [
             {"id": "T1", "messages": {"data": [
-                {"id": "D2", "created_time": _iso(timedelta(minutes=5)), "message": "Manzil qayerda?",
+                {"id": D2, "created_time": _iso(timedelta(minutes=5)), "message": "Manzil qayerda?",
                  "from": {"id": "igsid-9", "username": "nodira"}},
                 {"id": "D1", "created_time": _iso(timedelta(minutes=6)), "message": "Salom",
                  "from": {"id": "igsid-9", "username": "nodira"}}]}},
@@ -148,9 +151,12 @@ async def test_replies_to_new_comments_and_dms_once(app_client, migrated_db,  # 
 
     res = await _run(migrated_db, llm)
     assert (res.replied, res.needs_owner, res.skipped, res.failed) == (2, 1, 1, 0), res
-    assert sorted(ig.sent) == sorted([
-        ("dm", "igsid-9", "Rahmat! Javob D2"), ("comment", "C1", "Rahmat! Javob C1"),
-        ("comment", "C2", "Rahmat! Javob C2")])
+    dms = [x for x in ig.sent if x[0] == "dm"]
+    assert sorted(x for x in ig.sent if x[0] == "comment") == [
+        ("comment", "C1", "Rahmat! Javob C1"), ("comment", "C2", "Rahmat! Javob C2")]
+    # the ~200-character Direct id reaches the AI as a short alias and is mapped back
+    assert len(dms) == 1 and dms[0][1] == "igsid-9" and dms[0][2].startswith("Rahmat! Javob m")
+    assert D2 not in llm.prompts[0]
     # both unanswered DMs reach the AI together; the business facts are in the prompt
     prompt = llm.prompts[0]
     assert "Salom\n" in prompt and "Manzil qayerda?" in prompt and "Chilonzor 5" in prompt
@@ -159,7 +165,7 @@ async def test_replies_to_new_comments_and_dms_once(app_client, migrated_db,  # 
 
     rows = {r.external_id: r for r in await _rows(migrated_db, select(EngagementReply))}
     assert {k: v.status for k, v in rows.items()} == {
-        "C1": "replied", "C2": "needs_owner", "C3": "skipped", "D2": "replied"}
+        "C1": "replied", "C2": "needs_owner", "C3": "skipped", D2: "replied"}
     assert rows["C1"].reply_external_id == "R-C1" and rows["C1"].replied_at is not None
     assert rows["C2"].reason == "narx ma'lumoti yo'q"
 
