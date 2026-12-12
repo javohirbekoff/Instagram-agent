@@ -348,7 +348,8 @@
         el("td", { class: "nowrap", text: "@" + p.username }),
         el("td", { class: "cap" }, fmtTag(p), p.caption, p.error ? el("div", { class: "err", text: p.error }) : null),
         el("td", { class: "nowrap" }, statusPill(p.status)),
-        el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null)))));
+        el("td", { class: "nowrap acts-cell" }, p.status === "published" ? statBtn(p.id) : null,
+          p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null)))));
   }
 
   // ---------- posts ----------
@@ -637,11 +638,19 @@
     if (st.paused_until) lines.push(`Qayta urinish: ${fmtDate(st.paused_until)}`);
     if (!st.niche_set) lines.push("Maslahat: pastda akkaunt mavzusini kiriting — aks holda Instagram bio ishlatiladi.");
     if (!st.reels_ready) lines.push("Serverda FFmpeg yo'q — Reels yaratilmaydi.");
+    const ai = st.ai_media;
+    if (ai) {
+      const WHO_MAKES = { claude: "Claude chizadi", openai: "OpenAI", gemini: "Gemini" };
+      if (!ai.on) lines.push("AI rasm va video o'chirilgan — postlar chiroyli matnli dizaynda chiqadi.");
+      else if (!ai.image_provider && !ai.video_ready) lines.push("Rasm va video uchun AI ulanmagan (Claude obunasi yoki kalit) — hozircha matnli dizayn ishlatilmoqda.");
+      else lines.push(`Rasm: ${ai.image_provider ? `${WHO_MAKES[ai.image_provider] || ai.image_provider}, bugun ${ai.images.done}/${ai.images.cap}` : "—"} · Reels video: ${ai.video_provider ? `${WHO_MAKES[ai.video_provider] || ai.video_provider}, bugun ${ai.videos.done}/${ai.videos.cap}` : "matnli video"}.`);
+      if (ai.last_error) lines.push("Oxirgi AI media xatosi (dizayn ishlatildi): " + ai.last_error);
+    }
     $("apState").replaceChildren(
       el("div", { class: "ap-mode " + st.mode }, el("span", { class: "dot" }), title),
       el("div", { class: "muted", style: "margin-top:4px", text: sub }),
       el("ul", { class: "ap-lines" }, ...lines.map((l) => el("li", { text: l }))),
-      st.last_error ? msg("error", `Oxirgi xato (${fmtDate(st.last_error_at)}): ${st.last_error}`) : null);
+      st.last_error ? msg("error", `Oxirgi xato (${fmtDate(st.last_error_at)}): ${st.last_error}`) : "");
     $("navAuto").textContent = st.mode === "on" ? "on" : "";
     const tg = $("apToggle");
     tg.textContent = st.enabled ? "O'chirish" : "Yoqish";
@@ -675,7 +684,7 @@
         el("td", { class: "nowrap mono", text: n(p.likes) }),
         el("td", { class: "nowrap mono", text: n(p.saved) }),
         el("td", { class: "nowrap mono", text: p.engagement_rate === null ? "—" : p.engagement_rate + "%" }),
-        el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
+        el("td", { class: "nowrap acts-cell" }, statBtn(p.id), p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
   }
   async function loadApForm() {
     const form = $("apForm");
@@ -896,7 +905,7 @@
         el("td", { class: "nowrap mono", text: n(p.comments) }), el("td", { class: "nowrap mono", text: n(p.saved) }),
         el("td", { class: "nowrap mono", text: n(p.shares) }),
         el("td", { class: "nowrap mono", text: p.engagement_rate === null ? "—" : p.engagement_rate + "%" }),
-        el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
+        el("td", { class: "nowrap acts-cell" }, statBtn(p.id), p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
   }
 
   // ---------- command plan list ----------
@@ -997,8 +1006,77 @@
     catch (e) { toast("error", e.message); }
   }));
 
+  // ---------- one post: statistics + AI analysis ----------
+  const statBtn = (id) => el("button", { class: "btn sm", type: "button", text: "Statistika", onclick: () => openPost(id) });
+  const MAIN_METRICS = ["reach", "views", "likes", "comments", "saved", "shares", "total_interactions", "replies", "ig_reels_avg_watch_time"];
+  const SRC = { generated_image: "AI rasm", generated_video: "AI video", rendered: "Dizayn", upload: "Yuklangan" };
+  $("postDlgClose").addEventListener("click", () => $("postDlg").close());
+  $("postDlg").addEventListener("click", (e) => { if (e.target === $("postDlg")) $("postDlg").close(); });
+  async function openPost(id) {
+    const dlg = $("postDlg"), body = $("postDlgBody");
+    body.replaceChildren(el("div", { class: "cmd-run" }, el("span", { class: "spin" }), "Instagram'dan yangi raqamlar olinmoqda…"));
+    if (!dlg.open) dlg.showModal();
+    let d;
+    try { d = await api(`/api/v1/analytics/posts/${encodeURIComponent(id)}`); }
+    catch (e) { body.replaceChildren(msg("error", e.message)); return; }
+    $("postDlgTitle").textContent = `${FMT_LONG[d.format] || d.format} statistikasi`;
+    const m = d.metrics || {};
+    const num = (k) => (k === "ig_reels_avg_watch_time" ? (m[k] / 1000).toFixed(1) + " s" : fmtNum(Math.round(m[k])));
+    const keys = MAIN_METRICS.filter((k) => typeof m[k] === "number");
+    const media = d.media && d.media.url
+      ? (d.media.kind === "video" ? el("video", { src: d.media.url, controls: "", muted: "", playsinline: "", preload: "metadata", class: "pd-media" }) : el("img", { src: d.media.url, alt: "", class: "pd-media", loading: "lazy" }))
+      : el("div", { class: "pd-media pd-none", text: "Media yo'q" });
+    const c = d.compare || {};
+    const cmpRow = (label, pct, avgText) => {
+      if (pct === null || pct === undefined) return null;
+      const good = pct >= 100;
+      return el("div", { class: "pd-cmp" }, el("span", { text: label }),
+        el("span", { class: "track" }, el("i", { class: good ? "up" : "down", style: `width:${Math.min(100, pct / 2)}%` }), el("b", { class: "mid" })),
+        el("span", { class: "mono " + (good ? "good" : "bad"), text: `${pct}% ${good ? "▲" : "▼"}` }),
+        el("span", { class: "muted", text: avgText }));
+    };
+    const facts = [
+      el("span", { text: fmtDate(d.published_at) }),
+      d.autopilot ? el("span", { class: "fmt", text: "agent" }) : null,
+      d.media && d.media.source ? el("span", { class: "fmt", text: SRC[d.media.source] || d.media.source }) : null,
+      d.quality && d.quality.score ? el("span", { text: `sifat ${d.quality.score}/100` }) : null,
+      d.rank ? el("span", { text: `${d.rank.of} ta ichida ${d.rank.place}-o'rin` }) : null,
+    ].filter(Boolean);
+    const analysisBox = el("div", { class: "pd-ai" });
+    renderAnalysis(analysisBox, d.analysis, d.id);
+    body.replaceChildren(
+      el("div", { class: "pd-grid" },
+        media,
+        el("div", { class: "pd-main" },
+          el("div", { class: "pd-facts" }, ...facts),
+          el("div", { class: "pd-topic", text: d.topic }),
+          keys.length ? el("div", { class: "an-kpis pd-kpis" }, ...keys.map((k) => el("div", { class: "an-kpi" }, el("div", { class: "l", text: d.labels[k] || k }), el("div", { class: "v", text: num(k) }))),
+            d.engagement_rate !== null && d.engagement_rate !== undefined ? el("div", { class: "an-kpi hl" }, el("div", { class: "l", text: "Faollik (ER)" }), el("div", { class: "v", text: d.engagement_rate + "%" })) : null)
+            : msg("info", d.age_hours < 1 ? "Instagram statistikasi joylangandan ~1 soat keyin paydo bo'ladi." : "Instagram hali raqam bermadi."),
+          (c.reach || c.engagement_rate) ? el("div", {}, el("div", { class: "an-title", text: "O'rtacha natijangizga nisbatan (30 kun)" }),
+            cmpRow("Qamrov", c.reach, `o'rtacha ${fmtNum(c.avg_reach)}`), cmpRow("Faollik", c.engagement_rate, `o'rtacha ${c.avg_engagement_rate}%`)) : null,
+          d.collected_at ? el("div", { class: "muted small", text: "Yangilangan: " + fmtDate(d.collected_at) }) : null,
+          ...(d.notes || []).map((n) => msg("info", n)),
+          d.permalink ? el("a", { class: "btn sm", href: d.permalink, target: "_blank", rel: "noopener noreferrer", text: "Instagram'da ochish" }) : null)),
+      analysisBox,
+      d.caption ? el("details", { class: "pd-cap" }, el("summary", { text: "Caption matni" }), el("div", { text: d.caption })) : "");
+  }
+  function renderAnalysis(box, a, id) {
+    const btn = isAdmin() ? el("button", { class: "btn primary sm", type: "button", text: a ? "Qayta tahlil qilish" : "AI tahlil qilsin", onclick: (ev) => busy(ev.target, "Tahlil qilinmoqda…", async () => {
+      try { renderAnalysis(box, await api(`/api/v1/analytics/posts/${encodeURIComponent(id)}/analyze`, { method: "POST" }), id); }
+      catch (e) { box.append(msg("error", e.message)); }
+    }) }) : null;
+    const head = el("div", { class: "pd-ai-head" }, el("h3", { text: "AI tahlil" }), btn);
+    if (!a) { box.replaceChildren(head, el("div", { class: "muted", text: "Agent bu postning raqamlarini o'rtacha natijangiz bilan solishtirib, nima ishladi va keyingi safar nima qilish kerakligini aytadi." })); return; }
+    const list = (title, items, cls) => items && items.length ? el("div", { class: "pd-list " + cls }, el("div", { class: "an-title", text: title }), el("ul", {}, ...items.map((x) => el("li", { text: x })))) : null;
+    box.replaceChildren(head,
+      el("div", { class: "pd-verdict" }, el("span", { class: "pd-score " + (a.score >= 70 ? "good" : a.score >= 45 ? "mid" : "bad"), text: a.score }), el("p", { text: a.verdict })),
+      el("div", { class: "pd-lists" }, list("Yaxshi tomonlari", a.strengths, "good"), list("Kamchiliklari", a.weaknesses, "bad"), list("Keyingi safar", a.next_steps, "next")),
+      a.at ? el("div", { class: "muted small", text: "Tahlil: " + fmtDate(a.at) }) : "");
+  }
+
   // ---------- keys ----------
-  const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
+  const GROUPS = { access: "Kirish — saytga qaysi Google akkauntlar bilan kirish mumkin", ai: "AI — kamida bittasini to'ldiring", media: "Rasm va video — agent o'zi yaratadi. Kalitsiz: Claude obunangiz illyustratsiya chizadi. Ixtiyoriy: OpenAI/Gemini kaliti bilan fotosuratga o'xshash rasm va video", meta: "Meta / Instagram", storage: "Rasm saqlash (ixtiyoriy) — bo'sh qolsa, rasmlar serverning o'zida saqlanadi" };
   loaders.keys = async () => {
     try {
       const data = await api("/api/v1/settings/keys");
@@ -1013,7 +1091,7 @@
             `Hozir siz ${state.me.email} bilan kirgansiz. Boshqa Google akkaunt bilan kirish uchun uni pastdagi ro'yxatga qo'shib saqlang, keyin yuqoridagi "Akkauntni almashtirish" tugmasini bosing.`));
         }
         for (const f of data.fields.filter((x) => x.group === g)) {
-          const status = el("span", { class: "state " + (f.is_set ? "ok" : "no"), text: f.is_set ? (f.source === "site" ? "saqlangan" : "server env") : "kiritilmagan" });
+          const status = el("span", { class: "state " + (f.is_set ? "ok" : "no"), text: f.is_set ? (f.source === "site" ? "saqlangan" : f.source === "default" ? "standart" : "server env") : "kiritilmagan" });
           let input;
           if (f.choices) {
             input = el("select", { "data-key": f.key, id: "k-" + f.key }, ...f.choices.map((c) => el("option", { value: c, text: c, selected: (f.value || "auto") === c ? "selected" : null })));

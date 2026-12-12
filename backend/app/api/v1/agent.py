@@ -68,3 +68,19 @@ async def cancel_plan(item_id: uuid.UUID, _: Admin, db: DbDep) -> None:
 async def overview(_: CurrentUser, db: DbDep, redis: RedisDep, settings: EffectiveSettingsDep,
                    days: Annotated[int, Query(ge=1, le=30)] = 7) -> dict[str, Any]:
     return await analytics.account_overview(db, settings, days=days, redis=redis)
+
+
+@router.get("/analytics/posts/{post_id}")
+async def post_stats(post_id: uuid.UUID, _: CurrentUser, db: DbDep, redis: RedisDep,
+                     settings: EffectiveSettingsDep) -> dict[str, Any]:
+    """One post / Reel / Story: live metrics, comparison with the account average, media and
+    the last AI analysis. ``post_id`` may be the published-post or the scheduled-post id."""
+    return await analytics.post_detail(db, settings, post_id, redis=redis)
+
+
+@router.post("/analytics/posts/{post_id}/analyze",
+             dependencies=[Csrf, Depends(rate_limit("post_analyze", 20, 3600))])
+async def post_analyze(post_id: uuid.UUID, _: Admin, db: DbDep, redis: RedisDep,
+                       settings: EffectiveSettingsDep) -> dict[str, Any]:
+    llm = get_llm(settings)  # ProviderNotConnected -> 503 with a clear message
+    return await analytics.analyze_post(db, settings, llm, post_id, redis=redis)

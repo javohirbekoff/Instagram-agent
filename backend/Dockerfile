@@ -9,8 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # FFmpeg renders the autopilot's Reels videos; Inter/DejaVu fonts render the post/Story designs
-# (both cover Uzbek Latin and Cyrillic).
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+# (both cover Uzbek Latin and Cyrillic); libcairo2 turns the SVG art Claude draws into PNG.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core libcairo2 \
     && (apt-get install -y --no-install-recommends fonts-inter || true) \
     && rm -rf /var/lib/apt/lists/*
 

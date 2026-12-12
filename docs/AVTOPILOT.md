@@ -85,3 +85,18 @@ Agent har 2 daqiqada oxirgi postlardagi yangi izohlarni va Direct yozishmalarni 
 - Izohlar 72 soatgacha, Direct xabarlar Meta qoidasiga ko'ra 24 soat ichida javob oladi. Soatiga ko'pi bilan 30 ta javob (sozlanadi).
 
 Kerakli Meta ruxsatlari: izohlar uchun `instagram_manage_comments` (yoki `instagram_business_manage_comments`), Direct uchun `instagram_manage_messages` (yoki `instagram_business_manage_messages`). Facebook orqali ulangan akkauntlarda Direct xabarlar Instagram'ga bog'langan Facebook sahifa orqali yuboriladi. Ruxsat yetishmasa, agent bu kanalni 6 soatga to'xtatadi va «Javoblar» sahifasida sababini yozadi.
+
+## AI rasm va video
+
+Agent post, Story va Reels uchun rasm va videoni AI bilan o'zi yaratadi:
+
+- **API kalitsiz (Claude obunasi)**: hech qanday kalit kiritmasangiz ham, ulangan Claude (Pro/Max obuna) rasmni o'zi chizadi. Claude vektor illyustratsiya (SVG) chizadi, agent uni 1080 px rasmga aylantiradi. Reels uchun Claude 3 ta sahna chizadi, agent ularni harakatli (sekin yaqinlashish, o'tishlar) videoga yig'adi. Bu fotosurat emas, chiroyli zamonaviy illyustratsiya uslubi. Sozlamada «Rasm va video kim yaratadi» = `claude` qilib faqat shu yo'lni tanlash mumkin.
+- **Rasm** (post va Story): OpenAI (`gpt-image-…`) yoki Gemini (Nano Banana, `gemini-…-image`). Kalitni **API kalitlar** sahifasida kiriting — qaysi kalit bo'lsa, o'shani ishlatadi.
+- **Video** (Reels): Gemini (`gemini-omni-…` yoki `veo-…`), 9:16 vertikal klip. Agent videoni Instagram talabiga moslaydi (1080×1920, 30 fps) va boshida hook matnini chiroyli qilib qo'yadi.
+- Rasm ichiga matnni AI yozmaydi (AI o'zbekcha matnda xato qiladi): agent rasmni AI'dan oladi, matnni o'zi aniq va chiroyli qilib ustiga qo'yadi.
+- Xarajat nazorati: kuniga AI rasm (standart 6) va AI video (standart 1) chegarasi. Chegara tugasa yoki AI xizmati xato bersa, post yo'qolmaydi — chiroyli matnli dizayn bilan chiqadi va sababi Avtopilot sahifasida ko'rinadi.
+- AI yaratgan media Instagram'ga «AI bilan yaratilgan» deb belgilab yuboriladi.
+
+## Har bir post statistikasi
+
+**Postlar**, **Avtopilot** va bosh sahifadagi «Eng yaxshi postlar» jadvalida **Statistika** tugmasi bor. U Instagram'dan yangi raqamlarni oladi (qamrov, ko'rishlar, like, izoh, saqlash, ulashish, Reels uchun o'rtacha tomosha vaqti), faollik foizini hisoblaydi, natijani shu formatdagi 30 kunlik o'rtachangiz bilan solishtiradi va o'rnini ko'rsatadi. **AI tahlil qilsin** tugmasi esa nima ishlagani, nima ishlamagani va keyingi safar nima qilish kerakligini oddiy tilda yozib beradi.

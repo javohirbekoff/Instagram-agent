@@ -1,7 +1,8 @@
 """Render the agent's own media: feed images, Story images and short Reels videos.
 
-No paid image/video API is needed: the agent designs clean typographic cards with Pillow and
-turns a sequence of them into an MP4 with FFmpeg. Everything here is deterministic and
+By default the agent designs clean typographic cards with Pillow and turns a sequence of them
+into an MP4 with FFmpeg. When an AI image/video key is set, an AI photo or clip becomes the
+background and the same typography is laid on top (``render_photo_card``, ``render_clip_reel``). Everything here is deterministic and
 offline, so it is fast and testable.
 
 Instagram specs followed:
@@ -347,5 +348,192 @@ async def render_reel(scenes: list[CardText], *, seed: str,
     return RenderedVideo(data=data, width=1080, height=1920, duration_ms=round(total * 1000))
 
 
-__all__ = ["CardText", "RenderError", "RenderedVideo", "ffmpeg_path", "render_feed_image",
-           "render_reel", "render_story_image", "scene_durations"]
+# ---------------------------------------------------------------- AI photos / clips
+def _cover(photo: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Scale + centre-crop so the photo fills ``size`` (no letterboxing)."""
+    w, h = size
+    photo = photo.convert("RGB")
+    scale = max(w / photo.width, h / photo.height)
+    resized = photo.resize((max(w, round(photo.width * scale)), max(h, round(photo.height * scale))),
+                           Image.Resampling.LANCZOS)
+    left, top = (resized.width - w) // 2, (resized.height - h) // 2
+    return resized.crop((left, top, left + w, top + h))
+
+
+def _shade(size: tuple[int, int], start: float, strength: int = 225) -> Image.Image:
+    """Transparent -> dark gradient from ``start`` (0..1 of the height) to the bottom."""
+    w, h = size
+    col = Image.new("L", (1, h), 0)
+    y0 = round(h * start)
+    for y in range(y0, h):
+        t = (y - y0) / max(h - y0, 1)
+        col.putpixel((0, y), round(strength * min(1.0, t * 1.35) ** 1.2))
+    alpha = col.resize((w, h))
+    layer = Image.new("RGBA", (w, h), (8, 10, 16, 0))
+    layer.putalpha(alpha)
+    return layer
+
+
+def _text_on_photo(img: Image.Image, card: CardText, *, seed: str, bottom: int,
+                   head_max: int, point: str | None = None) -> None:
+    """Label pill + white headline (+ one point) stacked upwards from ``bottom``."""
+    pal = palette_for(seed)
+    d = ImageDraw.Draw(img)
+    margin = 84
+    width = img.width - margin * 2
+    head = clean_text(card.headline)
+    hf, hl, hlh = _fit(d, head, bold=True, max_width=width, max_height=head_max, start=92,
+                       minimum=50, spacing=1.12)
+    blocks = [(hf, hl, hlh, "#ffffff")]
+    if point:
+        pf, pl, plh = _fit(d, clean_text(point), bold=False, max_width=width, max_height=200,
+                           start=44, minimum=30, spacing=1.25)
+        blocks.append((pf, pl, plh, "#e5e7eb"))
+    total = sum(len(b[1]) * b[2] for b in blocks) + 28 * (len(blocks) - 1)
+    label_h = 100 if card.label else 0
+    y = bottom - total - label_h
+    if card.label:
+        _pill(d, margin, y, clean_text(card.label).upper()[:40], pal)
+        y += label_h
+    for f, lines, lh, color in blocks:
+        for line in lines:  # soft shadow keeps text readable on any photo
+            d.text((margin + 2, y + 3), line, font=f, fill=(0, 0, 0))
+            d.text((margin, y), line, font=f, fill=color)
+            y += lh
+        y += 28
+
+
+def render_photo_card(photo: bytes, card: CardText, *, seed: str, story: bool = False) -> bytes:
+    """AI photo as the background with the hook on top: 1080x1350 feed or 1080x1920 Story."""
+    try:
+        src = Image.open(io.BytesIO(photo))
+        src.load()
+    except Exception as exc:  # corrupt / unsupported bytes from the provider
+        raise RenderError("AI rasmini ochib bo'lmadi") from exc
+    size = STORY_SIZE if story else FEED_SIZE
+    img = _cover(src, size).convert("RGBA")
+    img.alpha_composite(_shade(size, 0.38 if story else 0.42))
+    img = img.convert("RGB")
+    if story:
+        _text_on_photo(img, card, seed=seed, bottom=size[1] - 420, head_max=520,
+                       point=card.points[0] if card.points else None)
+    else:
+        _text_on_photo(img, card, seed=seed, bottom=size[1] - 150, head_max=420)
+    if card.footer:
+        d = ImageDraw.Draw(img)
+        ff = _font(32 if not story else 34, True)
+        text = clean_text(card.footer)[:60]
+        y = size[1] - (100 if not story else 330)
+        d.text((84 + 2, y + 2), text, font=ff, fill=(0, 0, 0))
+        d.text((84, y), text, font=ff, fill="#ffffff")
+    return _jpeg(img)
+
+
+def title_overlay(card: CardText, *, seed: str) -> bytes:
+    """Transparent 1080x1920 PNG: shaded bottom + hook, laid over the first seconds of a clip."""
+    img = _shade(STORY_SIZE, 0.45, strength=200)
+    _text_on_photo(img, card, seed=seed, bottom=STORY_SIZE[1] - 430, head_max=520)
+    return _png(img)
+
+
+async def _run_ffmpeg(args: list[str], time_limit: float) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=time_limit)
+    except TimeoutError as exc:
+        proc.kill()
+        await proc.wait()
+        raise RenderError("Videoni tayyorlash juda uzoq davom etdi") from exc
+    return proc.returncode or 0, err.decode(errors="replace")[-300:]
+
+
+async def _duration_ms(path: Path) -> int | None:
+    probe = shutil.which("ffprobe")
+    if not probe:
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate()
+    try:
+        return round(float(out.decode().strip()) * 1000)
+    except ValueError:
+        return None
+
+
+async def render_clip_reel(clip: bytes, card: CardText, *, seed: str,
+                           time_limit: float = 240) -> RenderedVideo:
+    """AI clip -> Instagram-ready Reel: 1080x1920, 30 fps, H.264 High, AAC, the hook shown for
+    the first 3.5 s. Keeps the clip's own sound; adds a silent track when it has none."""
+    exe = ffmpeg_path()
+    if exe is None:
+        raise RenderError("Serverda FFmpeg o'rnatilmagan — Reels yaratib bo'lmaydi")
+    overlay = await asyncio.to_thread(title_overlay, card, seed=seed)
+    with tempfile.TemporaryDirectory(prefix="clip-") as tmp:
+        src, ov, out = Path(tmp) / "in.mp4", Path(tmp) / "ov.png", Path(tmp) / "reel.mp4"
+        src.write_bytes(clip)
+        ov.write_bytes(overlay)
+        graph = ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+                 "setsar=1,fps=30,format=yuv420p[base];"
+                 "[1:v]format=rgba,fade=t=out:st=3:d=0.5:alpha=1[ov];"
+                 "[base][ov]overlay=0:0:shortest=0:eof_action=pass[outv]")
+        common = ["-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-crf", "20",
+                  "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
+                  "-ac", "2", "-shortest", "-movflags", "+faststart", str(out)]
+        base = [exe, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+                "-loop", "1", "-t", "3.5", "-i", str(ov)]
+        code, err = await _run_ffmpeg(
+            [*base, "-filter_complex", graph, "-map", "[outv]", "-map", "0:a:0", *common],
+            time_limit)
+        if code != 0 or not out.is_file():  # the clip has no audio stream: add silence
+            code, err = await _run_ffmpeg(
+                [*base, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-filter_complex",
+                 graph, "-map", "[outv]", "-map", "2:a", *common], time_limit)
+        if code != 0 or not out.is_file():
+            raise RenderError("FFmpeg xatosi: " + err)
+        data = out.read_bytes()
+        duration = await _duration_ms(out) or 8000
+    if duration < 3000:
+        raise RenderError("AI video juda qisqa (Reels uchun kamida 3 soniya kerak)")
+    return RenderedVideo(data=data, width=1080, height=1920, duration_ms=duration)
+
+
+async def render_slideshow(frames: list[bytes], *, seconds: float = 3.2,
+                           time_limit: float = 240) -> bytes:
+    """Still 1080x1920 images -> a moving clip: slow Ken Burns zoom on each, soft fades.
+    The result goes through ``render_clip_reel`` for the hook overlay and audio."""
+    exe = ffmpeg_path()
+    if exe is None:
+        raise RenderError("Serverda FFmpeg o'rnatilmagan — Reels yaratib bo'lmaydi")
+    if not 2 <= len(frames) <= 6:
+        raise RenderError("Video uchun 2–6 sahna kerak")
+    n_frames = round(seconds * 30)
+    with tempfile.TemporaryDirectory(prefix="slides-") as tmp:
+        args: list[str] = [exe, "-hide_banner", "-loglevel", "error", "-y"]
+        for i, png in enumerate(frames):
+            path = Path(tmp) / f"f{i}.png"
+            path.write_bytes(png)
+            args += ["-i", str(path)]  # one still frame: zoompan makes the motion frames
+        chains = []
+        for i in range(len(frames)):
+            zoom_in = i % 2 == 0  # alternate zoom in / out for rhythm
+            z = "min(1+0.0009*on,1.09)" if zoom_in else "max(1.09-0.0009*on,1)"
+            chains.append(
+                f"[{i}:v]scale=1188:2112,zoompan=z='{z}':x='iw/2-(iw/zoom/2)':"
+                f"y='ih/2-(ih/zoom/2)':d={n_frames}:s=1080x1920:fps=30,setsar=1,format=yuv420p,"
+                f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(seconds - 0.4, 0):.2f}:d=0.4[v{i}]")
+        concat = "".join(f"[v{i}]" for i in range(len(frames)))
+        graph = ";".join(chains) + f";{concat}concat=n={len(frames)}:v=1:a=0[outv]"
+        out = Path(tmp) / "slides.mp4"
+        args += ["-filter_complex", graph, "-map", "[outv]", "-c:v", "libx264", "-preset",
+                 "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30", str(out)]
+        code, err = await _run_ffmpeg(args, time_limit)
+        if code != 0 or not out.is_file():
+            raise RenderError("FFmpeg xatosi: " + err)
+        return out.read_bytes()
+
+
+__all__ = ["CardText", "RenderError", "RenderedVideo", "ffmpeg_path", "render_clip_reel",
+           "render_feed_image", "render_photo_card", "render_reel", "render_slideshow", "render_story_image",
+           "scene_durations", "title_overlay"]
