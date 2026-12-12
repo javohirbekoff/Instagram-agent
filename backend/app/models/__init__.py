@@ -16,6 +16,7 @@ from app.models.content import (
     HookUsage,
     MediaAsset,
 )
+from app.models.engagement import EngagementReply
 from app.models.instagram import InstagramAccount, OAuthCredential
 from app.models.publishing import (
     Competitor,
@@ -38,6 +39,7 @@ from app.models.user import AdminAccount, User
 __all__ = [
     "APIUsage",
     "ActivityLog",
+    "EngagementReply",
     "AdminAccount",
     "Agent",
     "AgentExecution",

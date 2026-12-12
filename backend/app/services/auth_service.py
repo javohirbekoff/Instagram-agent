@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -59,16 +60,20 @@ async def authorize_identity(
     db: AsyncSession,
     identity: GoogleIdentity,
     *,
-    admin_email: str,
+    admin_emails: Iterable[str],
     ip: str | None = None,
     user_agent: str | None = None,
 ) -> User:
     """Apply the access policy. Commits on success; records audit events either way.
 
-    * Only ``admin_email`` (verified) becomes super admin.
+    * Every verified Google account listed in ``admin_emails`` (GOOGLE_ADMIN_EMAIL + the
+      list saved on the website) signs in as Super Admin. Several can exist, so the owner can
+      switch to another Google account at any time by adding it to the list.
+    * A Super Admin whose e-mail was removed from the list loses access.
     * Any other Google account must have been invited (exists + active) beforehand.
     * A Google ``sub`` bound to a user can never switch to another Google account.
     """
+    allowed = {e.strip().lower() for e in admin_emails if e and e.strip()}
 
     async def deny(reason: str) -> AccessDenied:
         await db.rollback()  # discard any partial user changes; keep only the audit event
@@ -80,20 +85,17 @@ async def authorize_identity(
             data={"email": identity.email, "reason": reason},
         )
         await db.commit()
-        return AccessDenied("This Google account is not allowed to sign in", details={"reason": reason})
+        return AccessDenied(
+            "This Google account is not allowed to sign in",
+            details={"reason": reason, "email": identity.email},
+        )
 
     if not identity.email_verified:
         raise await deny("email_not_verified")
 
     user = (await db.execute(select(User).where(User.email == identity.email))).scalar_one_or_none()
-    is_admin_email = bool(admin_email) and identity.email == admin_email
 
-    if is_admin_email:
-        existing_sa = (
-            await db.execute(select(User).where(User.role == "super_admin"))
-        ).scalar_one_or_none()
-        if existing_sa is not None and existing_sa.email != identity.email:
-            raise await deny("super_admin_already_bound_to_other_email")
+    if identity.email in allowed:
         if user is None:
             user = User(email=identity.email, role="super_admin")
             db.add(user)
@@ -102,11 +104,11 @@ async def authorize_identity(
     else:
         if user is None:
             raise await deny("not_invited")
+        if user.role == "super_admin":
+            # Removed from the admin list: this account no longer signs in.
+            raise await deny("removed_from_admins")
         if not user.is_active:
             raise await deny("deactivated")
-        if user.role == "super_admin":
-            # Defensive: super admin must always match GOOGLE_ADMIN_EMAIL.
-            raise await deny("super_admin_email_mismatch")
 
     if user.google_sub is not None and user.google_sub != identity.sub:
         raise await deny("google_sub_mismatch")
@@ -118,9 +120,8 @@ async def authorize_identity(
     await db.flush()
 
     if user.role == "super_admin":
-        workspace = (
-            await db.execute(select(AdminAccount).where(AdminAccount.owner_user_id == user.id))
-        ).scalar_one_or_none()
+        # One shared workspace: every Super Admin sees the same Instagram accounts and posts.
+        workspace = (await db.execute(select(AdminAccount).limit(1))).scalar_one_or_none()
         if workspace is None:
             db.add(AdminAccount(owner_user_id=user.id, name="XASAN AI SOCIAL MANAGER"))
 

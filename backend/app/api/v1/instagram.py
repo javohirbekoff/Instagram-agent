@@ -29,7 +29,12 @@ from app.api.v1.settings import meta_configured
 from app.core.errors import AppError, ValidationFailed
 from app.core.oauth_utils import random_token
 from app.core.timeutil import to_utc
-from app.integrations.meta.graph import exchange_unified_login_code
+from app.integrations.meta.graph import (
+    exchange_instagram_login_code,
+    exchange_unified_login_code,
+    instagram_authorize_url,
+    unified_login_url,
+)
 from app.models import InstagramAccount, User
 from app.services import instagram_service as svc
 from app.services.media_validation import MAX_UPLOAD_BYTES
@@ -72,11 +77,10 @@ async def account_info(account_id: uuid.UUID, _: CurrentUser, db: DbDep,
 
 
 @router.post("/accounts/token", response_model=list[AccountOut], dependencies=[Csrf])
-async def connect_token(body: TokenIn, _: Admin, db: DbDep,
+async def connect_token(body: TokenIn, _: Admin, db: DbDep, redis: RedisDep,
                         settings: EffectiveSettingsDep) -> list[AccountOut]:
-    if not settings.meta_graph_api_version:
-        raise ValidationFailed("Avval Kalitlar sahifasida Graph API versiyasini kiriting")
     accounts = await svc.connect_with_token(db, settings, body.access_token)
+    await _fresh_start(redis)
     return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
                        profile_picture_url=a.profile_picture_url, status=a.status,
                        login_type=a.login_type) for a in accounts]
@@ -87,16 +91,56 @@ async def disconnect(account_id: uuid.UUID, _: SuperAdmin, db: DbDep) -> None:
     await svc.disconnect(db, account_id)
 
 
+def instagram_login_ready(s: Any) -> bool:
+    return bool(s.instagram_app_id and s.instagram_app_secret.get_secret_value())
+
+
 @router.get("/oauth/start", status_code=302)
 async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsDep) -> RedirectResponse:
-    if not meta_configured(settings) or not settings.meta_login_url:
-        return RedirectResponse("/?view=keys&error=meta_not_configured", status_code=302)
+    """«Instagram orqali ulash»: the Meta (Facebook) Unified Login when Meta App ID/secret are
+    set; Instagram Login only when just the Instagram app id/secret are (new Meta apps can't
+    use Instagram Login, so the Meta dialog wins when both are filled in)."""
     state = random_token(32)
-    await redis.set(_STATE + state, json.dumps({"user_id": str(user.id)}), ex=600)
-    parts = urlsplit(settings.meta_login_url)
-    query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
-    query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]
-    return RedirectResponse(urlunsplit(parts._replace(query=urlencode(query))), status_code=302)
+    if instagram_login_ready(settings) and not meta_configured(settings):
+        await redis.set(_STATE + state, json.dumps({"user_id": str(user.id), "via": "instagram"}),
+                        ex=600)
+        return RedirectResponse(instagram_authorize_url(
+            app_id=settings.instagram_app_id, redirect_uri=settings.meta_redirect_uri,
+            state=state), status_code=302)
+    if not meta_configured(settings):
+        missing = [label for label, ok in (
+            ("Meta App ID", settings.meta_app_id),
+            ("Meta App Secret", settings.meta_app_secret.get_secret_value())) if not ok]
+        msg = ("API kalitlar → Meta bo'limida quyidagini to'ldiring: " + ", ".join(missing)
+               + ". Ikkalasi ham Meta App Dashboard → App settings → Basic sahifasida turadi.")
+        return RedirectResponse("/?view=keys&" + urlencode(
+            {"error": "meta_not_configured", "msg": msg}), status_code=302)
+    await redis.set(_STATE + state, json.dumps({"user_id": str(user.id), "via": "meta"}), ex=600)
+    if not settings.meta_login_url:
+        return RedirectResponse(unified_login_url(
+            version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
+            redirect_uri=settings.meta_redirect_uri, state=state,
+            scopes=settings.meta_login_scopes), status_code=302)
+    return RedirectResponse(_dialog_url(settings, state), status_code=302)
+
+
+def _dialog_url(settings: Any, state: str) -> str:
+    """The saved Login URL, made to land on the plain Facebook dialog with our redirect/state.
+
+    Meta often hands out ``business.facebook.com/dialog/oauth?...config_id=...``; that host
+    first bounces through the Business login page, which can stay blank. The same
+    config works on ``www.facebook.com/<version>/dialog/oauth``.
+    """
+    parts = urlsplit(settings.meta_login_url.strip())
+    query = [(k, v) for k, v in parse_qsl(parts.query)
+             if k not in ("state", "redirect_uri", "response_type", "display")]
+    # display=page: Meta's Login URL says "popup", which renders blank in a full browser tab.
+    query += [("redirect_uri", settings.meta_redirect_uri), ("response_type", "code"),
+              ("display", "page"), ("state", state)]
+    if parts.netloc.endswith("facebook.com") and parts.path.rstrip("/").endswith("/dialog/oauth"):
+        parts = parts._replace(scheme="https", netloc="www.facebook.com",
+                               path=f"/{settings.meta_graph_api_version}/dialog/oauth")
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 @router.get("/oauth/callback", status_code=302)
@@ -108,19 +152,42 @@ async def oauth_callback(
 ) -> RedirectResponse:
     if error or not code or not state:
         return RedirectResponse("/?view=accounts&error=instagram_denied", status_code=302)
-    if await redis.getdel(_STATE + state) is None:
+    raw = await redis.getdel(_STATE + state)
+    if raw is None:
         return RedirectResponse("/?view=accounts&error=state_expired", status_code=302)
     try:
-        token = await exchange_unified_login_code(
-            version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
-            app_secret=settings.meta_app_secret.get_secret_value(),
-            redirect_uri=settings.meta_redirect_uri, code=code)
+        via = json.loads(raw).get("via", "meta")
+    except ValueError:
+        via = "meta"
+    try:
+        if via == "instagram":
+            token = await exchange_instagram_login_code(
+                app_id=settings.instagram_app_id,
+                app_secret=settings.instagram_app_secret.get_secret_value(),
+                redirect_uri=settings.meta_redirect_uri, code=code)
+        else:
+            token = await exchange_unified_login_code(
+                version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
+                app_secret=settings.meta_app_secret.get_secret_value(),
+                redirect_uri=settings.meta_redirect_uri, code=code)
         accounts = await svc.connect_with_token(db, settings, token["access_token"],
                                                 expires_in=token.get("expires_in"))
     except AppError as exc:
         log.warning("Instagram OAuth failed: %s", exc.code)
-        return RedirectResponse(f"/?view=accounts&error={exc.code.lower()}", status_code=302)
+        return RedirectResponse("/?view=accounts&" + urlencode(
+            {"error": exc.code.lower(), "msg": exc.message[:400]}), status_code=302)
+    await _fresh_start(redis)
     return RedirectResponse(f"/?view=accounts&connected={len(accounts)}", status_code=302)
+
+
+async def _fresh_start(redis: Any) -> None:
+    """A new token may carry new permissions: drop old permission pauses and cached stats."""
+    from app.services import replies
+
+    await replies.forget_permission_problems(redis)
+    async for key in redis.scan_iter(match="analytics:overview:*"):
+        await redis.delete(key)
+    await redis.delete("autopilot:insights")
 
 
 class PublishOut(BaseModel):

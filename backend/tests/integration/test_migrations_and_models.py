@@ -31,7 +31,7 @@ def test_upgrade_creates_all_tables_and_downgrade_is_clean(migrated_db: str) -> 
     engine = create_engine(migrated_db, poolclass=NullPool)
     tables = set(inspect(engine).get_table_names())
     assert set(Base.metadata.tables) <= tables
-    assert len(Base.metadata.tables) == 30  # 29 + media_blobs (built-in image storage)
+    assert len(Base.metadata.tables) == 31  # 29 + media_blobs + engagement_replies
 
     command.downgrade(alembic_config(), "base")
     assert set(inspect(engine).get_table_names()) <= {"alembic_version"}
@@ -40,12 +40,25 @@ def test_upgrade_creates_all_tables_and_downgrade_is_clean(migrated_db: str) -> 
     engine.dispose()
 
 
-async def test_only_one_super_admin(db: AsyncSession) -> None:
+async def test_several_super_admins_allowed(db: AsyncSession) -> None:
+    """The owner may sign in with more than one Google account (GOOGLE_ADMIN_EMAIL list)."""
     db.add(User(email="a@example.com", role="super_admin"))
     await db.commit()
     db.add(User(email="b@example.com", role="super_admin"))
-    with pytest.raises(IntegrityError):
-        await db.commit()
+    await db.commit()
+
+
+def test_0003_drops_old_single_admin_index(migrated_db: str) -> None:
+    """A database created before 0003 still has the old index; upgrading removes it."""
+    engine = create_engine(migrated_db, poolclass=NullPool)
+    command.downgrade(alembic_config(), "0002")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_single_super_admin "
+                          "ON users (role) WHERE role = 'super_admin'"))
+    command.upgrade(alembic_config(), "head")
+    names = {i["name"] for i in inspect(engine).get_indexes("users")}
+    assert "uq_users_single_super_admin" not in names
+    engine.dispose()
 
 
 async def test_audit_events_are_append_only(db: AsyncSession) -> None:

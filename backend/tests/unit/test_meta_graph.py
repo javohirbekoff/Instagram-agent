@@ -125,3 +125,88 @@ async def test_refresh_instagram_token_ok_and_invalid() -> None:
 
     with pytest.raises(MetaTokenInvalid):
         await refresh_instagram_token("IGAAold", transport=httpx.MockTransport(bad))
+
+
+async def test_discover_falls_back_to_page_linked_accounts() -> None:
+    t = transport({
+        ("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"): {"data": []},
+        ("GET", "graph.facebook.com/v26.0/me/accounts"):
+            {"data": [{"id": "P1", "instagram_business_account": {"id": "555"}}, {"id": "P2"}]},
+        ("GET", "graph.facebook.com/v26.0/555"): {"id": "555", "username": "page_ig"},
+    }, [])
+    g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
+    accs = await g.discover_accounts()
+    assert [(a.ig_user_id, a.username) for a in accs] == [("555", "page_ig")]
+
+
+async def test_discover_empty_when_nothing_assigned() -> None:
+    t = transport({
+        ("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"): {"data": []},
+        ("GET", "graph.facebook.com/v26.0/me/accounts"): {"data": []},
+    }, [])
+    g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
+    assert await g.discover_accounts() == []
+
+
+async def test_discover_invalid_token_raises_immediately() -> None:
+    t = transport({("GET", "graph.facebook.com/v26.0/me/assigned_instagram_accounts"):
+                   (400, {"error": {"code": 190, "message": "Invalid OAuth access token"}})}, [])
+    g = MetaGraph(version="v26.0", token="EAA" + "T" * 30, host="facebook", transport=t)
+    with pytest.raises(MetaTokenInvalid):
+        await g.discover_accounts()
+
+
+def test_blocked_app_gets_a_clear_explanation() -> None:
+    err = classify_error(400, {"error": {"code": 200, "message": "API access blocked."}})
+    assert isinstance(err, MetaPermissionError)
+    assert "bloklangan" in err.message and "Live" in err.message
+async def test_instagram_login_code_becomes_a_long_lived_token() -> None:
+    import httpx
+
+    from app.integrations.meta.graph import exchange_instagram_login_code
+
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url.host) + req.url.path)
+        if req.url.host == "api.instagram.com":
+            body = dict(x.split("=", 1) for x in req.content.decode().split("&"))
+            assert body["code"] == "abc" and body["grant_type"] == "authorization_code"
+            return httpx.Response(200, json={"data": [{"access_token": "SHORT", "user_id": "1",
+                                                       "permissions": "instagram_business_basic"}]})
+        assert req.url.params["grant_type"] == "ig_exchange_token"
+        assert req.url.params["access_token"] == "SHORT"
+        return httpx.Response(200, json={"access_token": "IGAALONG", "token_type": "bearer",
+                                         "expires_in": 5184000})
+
+    tok = await exchange_instagram_login_code(app_id="1", app_secret="s", redirect_uri="https://x/cb",
+                                              code="abc#_", transport=httpx.MockTransport(handler))
+    assert tok["access_token"] == "IGAALONG" and tok["expires_in"] == 5184000
+    assert calls == ["api.instagram.com/oauth/access_token", "graph.instagram.com/access_token"]
+
+    def bad(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error_type": "OAuthException", "code": 400,
+                                         "error_message": "Invalid redirect_uri"})
+
+    with pytest.raises(MetaError, match="Invalid redirect_uri"):
+        await exchange_instagram_login_code(app_id="1", app_secret="s", redirect_uri="https://x/cb",
+                                            code="abc", transport=httpx.MockTransport(bad))
+
+
+async def test_account_insights_says_why_when_nothing_comes_back() -> None:
+    import httpx
+
+    def no_perm(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"error": {"code": 10, "message": "(#10) Application does "
+                                                   "not have permission for this action"}})
+
+    g = MetaGraph(version="v26.0", token="t", host="facebook", transport=httpx.MockTransport(no_perm))
+    with pytest.raises(MetaPermissionError):
+        await g.account_insights("1", since=0, until=1)
+
+    def odd(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": 100, "message": "metric not supported"}})
+
+    g = MetaGraph(version="v26.0", token="t", host="facebook", transport=httpx.MockTransport(odd))
+    with pytest.raises(MetaError, match="not supported"):
+        await g.account_insights("1", since=0, until=1)

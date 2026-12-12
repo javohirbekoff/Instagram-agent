@@ -6,7 +6,8 @@ elected per tick through a Redis lock, so several API replicas never publish the
 rows are additionally claimed with ``SELECT … FOR UPDATE SKIP LOCKED``.
 
 Safety rules:
-* Only posts a human scheduled (status ``scheduled``) are published — nothing unreviewed.
+* Only rows in status ``scheduled`` are published: posts a human scheduled, or items the
+  autopilot queued after passing its quality gate (see services/autopilot.py).
 * A post never publishes before its time (``scheduled_at <= now``).
 * A row stuck in ``publishing`` (crash mid-publish) is NOT retried blindly: it becomes
   ``manual_action_required`` so the user checks Instagram first (no duplicate posts).
@@ -94,7 +95,7 @@ async def run_once(base: Settings | None = None, *, maker=None, redis=None) -> d
                     if row is None:
                         continue
                     try:
-                        async with redis_lock(redis, f"publish:{row.instagram_account_id}", 180):
+                        async with redis_lock(redis, f"publish:{row.instagram_account_id}", 300):
                             await svc.publish_scheduled(db, settings, row)
                     except LockNotAcquired:  # a manual publish is running: try next tick
                         row.status, row.attempts = "scheduled", max(row.attempts - 1, 0)
