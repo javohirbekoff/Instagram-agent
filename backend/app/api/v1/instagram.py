@@ -121,10 +121,25 @@ async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsD
             version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
             redirect_uri=settings.meta_redirect_uri, state=state,
             scopes=settings.meta_login_scopes), status_code=302)
-    parts = urlsplit(settings.meta_login_url)
-    query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
-    query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]
-    return RedirectResponse(urlunsplit(parts._replace(query=urlencode(query))), status_code=302)
+    return RedirectResponse(_dialog_url(settings, state), status_code=302)
+
+
+def _dialog_url(settings: Any, state: str) -> str:
+    """The saved Login URL, made to land on the plain Facebook dialog with our redirect/state.
+
+    Meta often hands out ``business.facebook.com/dialog/oauth?...config_id=...``; that host
+    first bounces through the Business login page, which can stay blank. The same
+    config works on ``www.facebook.com/<version>/dialog/oauth``.
+    """
+    parts = urlsplit(settings.meta_login_url.strip())
+    query = [(k, v) for k, v in parse_qsl(parts.query)
+             if k not in ("state", "redirect_uri", "response_type")]
+    query += [("redirect_uri", settings.meta_redirect_uri), ("response_type", "code"),
+              ("state", state)]
+    if parts.netloc.endswith("facebook.com") and parts.path.rstrip("/").endswith("/dialog/oauth"):
+        parts = parts._replace(scheme="https", netloc="www.facebook.com",
+                               path=f"/{settings.meta_graph_api_version}/dialog/oauth")
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 @router.get("/oauth/callback", status_code=302)
