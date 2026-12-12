@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from datetime import timedelta
 import json
 
 import pytest
@@ -39,7 +40,7 @@ def _fake_images(monkeypatch, *, fail: str | None = None) -> list[str]:  # type:
 
 async def _only_feed(client, h) -> None:  # type: ignore[no-untyped-def]
     r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
-        "gemini_api_key": "g-key", "autopilot_reels_per_day": "0",
+        "gemini_api_key": "g-key", "ai_image_provider": "auto", "autopilot_reels_per_day": "0",
         "autopilot_stories_per_day": "0"}})
     assert r.status_code == 200, r.text
 
@@ -160,3 +161,59 @@ async def test_post_statistics_and_ai_analysis(app_client, migrated_db, monkeypa
     assert again["analysis"]["verdict"] == "Qamrov yaxshi, saqlashlar kam."
     missing = await client.get("/api/v1/analytics/posts/00000000-0000-0000-0000-000000000000")
     assert missing.status_code == 404
+
+
+async def test_agent_learns_from_posts_and_steers_new_ideas(  # type: ignore[no-untyped-def]
+        app_client, migrated_db, monkeypatch) -> None:
+    import fakeredis
+    from sqlalchemy import update
+
+    from app.core.timeutil import now_utc
+    from tests.integration.test_autopilot import _maker
+
+    client, google = app_client
+    h, *_ = await _ready(client, google, monkeypatch)
+    await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "autopilot_reels_per_day": "0", "autopilot_stories_per_day": "0",
+        "autopilot_posts_per_day": "2", "autopilot_min_gap_minutes": "60"}})
+
+    async def insights(self, media_id, metrics):  # type: ignore[no-untyped-def]
+        return {"reach": 900.0, "saved": 20.0, "total_interactions": 80.0}
+
+    async def counts(self, media_id):  # type: ignore[no-untyped-def]
+        return {"like_count": 50.0, "comments_count": 4.0}
+
+    monkeypatch.setattr(MetaGraph, "media_insights", insights)
+    monkeypatch.setattr(MetaGraph, "media_counts", counts)
+    redis = fakeredis.FakeAsyncRedis()
+    llm = AnalysisLLM()
+    assert (await _cycle(migrated_db, llm, redis=redis)).created == 1
+    # first cycle: no posts yet, but the profile strategy is written right away
+    assert llm.strategy_prompts and "@" in llm.strategy_prompts[0]
+    assert "FOLLOWERS: 1200" in llm.strategy_prompts[0]
+    await _make_due(migrated_db)
+    await _tick(migrated_db)
+    pp = (await _rows(migrated_db, select(PublishedPost)))[0]
+    engine, maker = _maker(migrated_db)
+    async with maker() as db:
+        await db.execute(update(PublishedPost).where(PublishedPost.id == pp.id).values(
+            published_at=now_utc() - timedelta(hours=26)))
+        await db.commit()
+    await engine.dispose()
+
+    await redis.delete("autopilot:learn", "autopilot:insights")
+    llm.prompts.clear()
+    await _cycle(migrated_db, llm, redis=redis)
+    assert json.loads(await redis.get(f"analysis:post:{pp.id}"))["score"] == 72
+    idea = next(p for p in llm.prompts if "Plan the NEXT piece" in p)
+    assert "PROFILE STRATEGY" in idea and "Buni 5 soniyada tekshiring" in idea
+    assert "LESSONS FROM RECENT POST ANALYSES" in idea and "Oxirida saqlashga" in idea
+    # once per day: the strategy is not rebuilt on every cycle
+    assert len(llm.strategy_prompts) == 1
+    # the dashboard shows the strategy
+    monkeypatch.setattr("app.integrations.llm.registry.get_llm", lambda s: llm)
+    r = await client.post("/api/v1/autopilot/strategy", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["pillars"] == ["Ertalabki odatlar"]
+    st = (await client.get("/api/v1/autopilot/status")).json()
+    assert st["strategy"]["hooks"] == ["Buni 5 soniyada tekshiring"]

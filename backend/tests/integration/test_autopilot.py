@@ -73,6 +73,11 @@ class RoutedLLM:
         elif '"title": "ReviewOut"' in system:
             out = {"score": self.review_score, "publishable": self.publishable,
                    "problems": [] if self.publishable else ["Imlo xatolari bor"]}
+        elif '"title": "ProfileStrategy"' in system:
+            self.strategy_prompts = getattr(self, "strategy_prompts", []) + [user]
+            out = {"summary": "Profil endi boshlanmoqda.", "working": [], "change": [],
+                   "pillars": ["Ertalabki odatlar"], "hooks": ["Buni 5 soniyada tekshiring"],
+                   "ideas": ["reel: 3 ta ertalabki odat"], "best_time": "09:00"}
         else:  # pragma: no cover - unexpected schema
             raise AssertionError(system[-300:])
         return LLMResult(text=json.dumps(out, ensure_ascii=False), provider="fake",
@@ -127,7 +132,19 @@ def _fake_media(monkeypatch) -> dict[str, list[str]]:  # type: ignore[no-untyped
     monkeypatch.setattr(MetaGraph, "publish_container", publish)
     monkeypatch.setattr(MetaGraph, "create_reel_container", reel)
     monkeypatch.setattr(MetaGraph, "create_story_container", story)
+    async def info(self, ig):  # type: ignore[no-untyped-def]
+        return {"followers_count": 1200, "media_count": 40}
+
+    async def empty(self, ig, *, since, until):  # type: ignore[no-untyped-def]
+        return []
+
+    async def no_insights(self, ig, *, since, until):  # type: ignore[no-untyped-def]
+        return {}
+
     monkeypatch.setattr(MetaGraph, "biography", bio)
+    monkeypatch.setattr(MetaGraph, "account_info", info)
+    monkeypatch.setattr(MetaGraph, "account_insights", no_insights)
+    monkeypatch.setattr(MetaGraph, "reach_series", empty)
     return made
 
 

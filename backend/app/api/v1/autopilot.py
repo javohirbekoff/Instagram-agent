@@ -6,9 +6,17 @@ import asyncio
 import logging
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.api.deps import Csrf, CurrentUser, DbDep, EffectiveSettingsDep, RedisDep, SuperAdmin
+from app.api.deps import (
+    Csrf,
+    CurrentUser,
+    DbDep,
+    EffectiveSettingsDep,
+    RedisDep,
+    SuperAdmin,
+    rate_limit,
+)
 from app.core.errors import Conflict
 from app.services import autopilot
 
@@ -18,8 +26,26 @@ _RUNNING: set[asyncio.Task[Any]] = set()
 
 
 @router.get("/status")
-async def get_status(_: CurrentUser, db: DbDep, settings: EffectiveSettingsDep) -> dict[str, Any]:
-    return await autopilot.status(db, settings)
+async def get_status(_: CurrentUser, db: DbDep, settings: EffectiveSettingsDep,
+                     redis: RedisDep) -> dict[str, Any]:
+    return await autopilot.status(db, settings, redis)
+
+
+@router.post("/strategy", dependencies=[Csrf, Depends(rate_limit("strategy_refresh", 6, 3600))])
+async def refresh_strategy(_: SuperAdmin, db: DbDep, redis: RedisDep,
+                           settings: EffectiveSettingsDep) -> dict[str, Any]:
+    """Analyse the profile now and rebuild the strategy (normally done once a day)."""
+    from app.integrations.llm.registry import get_llm
+    from app.services import learning
+
+    account = await autopilot.first_account(db)
+    if account is None:
+        raise Conflict("Avval Instagram akkauntini ulang")
+    cfg = autopilot.config_from(settings)
+    niche = await autopilot._niche(db, settings, cfg, account, redis)
+    result = await learning.refresh_strategy(db, settings, get_llm(settings), redis, account,
+                                             niche=niche, language=cfg.language, force=True)
+    return result or {}
 
 
 @router.post("/resume", status_code=204, dependencies=[Csrf])

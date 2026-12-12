@@ -100,3 +100,10 @@ Agent post, Story va Reels uchun rasm va videoni AI bilan o'zi yaratadi:
 ## Har bir post statistikasi
 
 **Postlar**, **Avtopilot** va bosh sahifadagi «Eng yaxshi postlar» jadvalida **Statistika** tugmasi bor. U Instagram'dan yangi raqamlarni oladi (qamrov, ko'rishlar, like, izoh, saqlash, ulashish, Reels uchun o'rtacha tomosha vaqti), faollik foizini hisoblaydi, natijani shu formatdagi 30 kunlik o'rtachangiz bilan solishtiradi va o'rnini ko'rsatadi. **AI tahlil qilsin** tugmasi esa nima ishlagani, nima ishlamagani va keyingi safar nima qilish kerakligini oddiy tilda yozib beradi.
+
+## Agent o'zi o'rganadi
+
+- **Har bir post, Reels va Story avtomatik tahlil qilinadi**: post va Reels 24 soatdan keyin, Story esa 18 soatda (yo'qolib ketishidan oldin). Tahlil «Statistika» oynasida ko'rinadi.
+- **Profil kuniga bir marta tahlil qilinadi**: nima ishlayapti, nimani o'zgartirish kerak, asosiy mavzular, yangi hooklar va keyingi g'oyalar. Bu Avtopilot sahifasidagi «Profil tahlili va strategiya» bo'limida, «Hozir tahlil qilish» tugmasi bilan darhol yangilanadi.
+- Agent har bir yangi g'oyani yozishda shu strategiya va oxirgi tahlillardagi maslahatlardan foydalanadi.
+- Standart reja: kuniga 1 post, 1 Reels, 1 Story; rasm va videoni Claude obunasi chizadi (API kalitsiz).
