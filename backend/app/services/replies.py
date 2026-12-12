@@ -40,7 +40,7 @@ from app.integrations.llm.structured import generate_structured
 from app.integrations.meta.graph import MetaError, MetaGraph, MetaPermissionError
 from app.models import ActivityLog, EngagementReply, InstagramAccount
 from app.services.autopilot import config_from
-from app.services.runtime_settings import effective_settings
+from app.services.runtime_settings import KNOWLEDGE_MAX, effective_settings
 
 log = logging.getLogger(__name__)
 
@@ -192,7 +192,7 @@ def decisions_for(items: list[Incoming], batch: ReplyBatch) -> dict[str, ReplyDe
 
 def reply_prompt(items: list[Incoming], settings: Settings, username: str) -> str:
     cfg = config_from(settings)
-    knowledge = (settings.replies_knowledge or "").strip()[:4000]
+    knowledge = (settings.replies_knowledge or "").strip()[:KNOWLEDGE_MAX]
     lines = [
         f"You answer comments and Direct messages for the Instagram account @{username}.",
         f"Account topic: {cfg.niche or '(not set — infer from the posts)'}",

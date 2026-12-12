@@ -1007,6 +1007,30 @@
         r.reason && r.status !== "replied" ? el("div", { class: "rp-why", text: r.reason }) : null);
     }));
   }
+  const KNOWLEDGE_MAX = 30000;
+  function knowledgeBox(f, input) {
+    const count = el("span", { class: "muted" });
+    const tick = () => { count.textContent = `${input.value.length.toLocaleString("ru-RU")} / ${KNOWLEDGE_MAX.toLocaleString("ru-RU")} belgi`; };
+    input.addEventListener("input", tick); tick();
+    const file = el("input", { type: "file", accept: ".txt,.md,.csv,.docx,.pdf", id: "kbFile" });
+    const out = el("div", { class: "help" });
+    const upload = el("button", { class: "btn sm", type: "button", onclick: (ev) => busy(ev.target, "O'qilmoqda…", async () => {
+      if (!file.files.length) { out.replaceChildren(msg("error", "Avval faylni tanlang")); return; }
+      if (input.value.trim() !== input.dataset.original.trim()) { out.replaceChildren(msg("error", "Avval yozgan o'zgarishlaringizni «Saqlash» bilan saqlang")); return; }
+      const fd = new FormData(); fd.append("file", file.files[0]);
+      try {
+        const r = await api("/api/v1/settings/knowledge-file", { method: "POST", body: fd });
+        input.value = r.replies_knowledge; input.dataset.original = r.replies_knowledge; tick(); file.value = "";
+        out.replaceChildren(msg("success", `Qo'shildi: ${r.added.toLocaleString("ru-RU")} belgi. Endi agent shu ma'lumotlar asosida javob beradi.`));
+      } catch (e) { out.replaceChildren(msg("error", e.message)); }
+    }) }, "Fayldan qo'shish");
+    return el("div", { class: "wide" },
+      el("label", { for: "rp-" + f.key, text: f.label }), input,
+      el("div", { class: "help" }, f.help || "", " · ", count),
+      el("div", { class: "cc-check" },
+        el("div", { class: "help", text: "Yoki tayyor faylingizni yuklang (.txt, .docx, .pdf, .csv — 10 MB gacha): matni yuqoridagi ro'yxat oxiriga qo'shiladi, keyin uni tahrirlashingiz mumkin. Yozing: savol — javob, narxlar, manzil, ish vaqti, yetkazib berish, qaytarish shartlari." }),
+        file, upload, out));
+  }
   async function loadRpForm() {
     const form = $("rpForm");
     try {
@@ -1014,10 +1038,11 @@
       form.replaceChildren(...data.fields.filter((f) => RP_KEYS.includes(f.key)).map((f) => {
         let input;
         if (f.choices) input = el("select", { "data-rp": f.key, id: "rp-" + f.key }, ...f.choices.map((c) => el("option", { value: c, text: c === "on" ? "Yoqilgan" : c === "off" ? "O'chirilgan" : c, selected: f.value === c ? "selected" : null })));
-        else if (f.key === "replies_knowledge") { input = el("textarea", { "data-rp": f.key, id: "rp-" + f.key, rows: "7", placeholder: "Masalan:\nNarx: oylik kurs 450 000 so'm\nManzil: Toshkent, Chilonzor 5\nIsh vaqti: 9:00–18:00\nTelefon: +998 ..." }); input.value = f.value || ""; }
+        else if (f.key === "replies_knowledge") { input = el("textarea", { "data-rp": f.key, id: "rp-" + f.key, rows: "12", placeholder: "Masalan:\nNarx: oylik kurs 450 000 so'm\nManzil: Toshkent, Chilonzor 5\nIsh vaqti: 9:00–18:00\nTelefon: +998 ..." }); input.value = f.value || ""; }
         else { input = el("input", { "data-rp": f.key, id: "rp-" + f.key, type: "text", inputmode: "numeric", autocomplete: "off" }); input.value = f.value || ""; }
         input.dataset.original = f.value || "";
-        return el("div", { class: f.key === "replies_knowledge" ? "wide" : "" }, el("label", { for: "rp-" + f.key, text: f.label }), input, f.help ? el("div", { class: "help", text: f.help }) : null);
+        if (f.key === "replies_knowledge") return knowledgeBox(f, input);
+        return el("div", {}, el("label", { for: "rp-" + f.key, text: f.label }), input, f.help ? el("div", { class: "help", text: f.help }) : null);
       }));
     } catch (e) { show("rpMsg", "error", e.message); }
   }
