@@ -276,8 +276,10 @@ async def account_overview(db: AsyncSession, settings: Settings, *, days: int = 
             live["insights"] = await graph.account_insights(account.ig_user_id, since=since,
                                                             until=until)
         except MetaPermissionError:
-            live["errors"].append("Akkaunt statistikasi uchun instagram_manage_insights ruxsati "
-                                  "kerak")
+            live["errors"].append(
+                "Qamrov, ko'rishlar va boshqa statistika uchun Instagram «instagram_manage_insights» "
+                "ruxsatini bermagan. Meta ilovasidagi Unified login konfiguratsiyasiga shu "
+                "ruxsatni qo'shing va «Instagram orqali ulash» ni qayta bosing.")
         live["reach_series"] = await graph.reach_series(account.ig_user_id, since=since,
                                                         until=until)
     except AppError as exc:

@@ -191,3 +191,22 @@ async def test_instagram_login_code_becomes_a_long_lived_token() -> None:
     with pytest.raises(MetaError, match="Invalid redirect_uri"):
         await exchange_instagram_login_code(app_id="1", app_secret="s", redirect_uri="https://x/cb",
                                             code="abc", transport=httpx.MockTransport(bad))
+
+
+async def test_account_insights_says_why_when_nothing_comes_back() -> None:
+    import httpx
+
+    def no_perm(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"error": {"code": 10, "message": "(#10) Application does "
+                                                   "not have permission for this action"}})
+
+    g = MetaGraph(version="v26.0", token="t", host="facebook", transport=httpx.MockTransport(no_perm))
+    with pytest.raises(MetaPermissionError):
+        await g.account_insights("1", since=0, until=1)
+
+    def odd(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": 100, "message": "metric not supported"}})
+
+    g = MetaGraph(version="v26.0", token="t", host="facebook", transport=httpx.MockTransport(odd))
+    with pytest.raises(MetaError, match="not supported"):
+        await g.account_insights("1", since=0, until=1)
