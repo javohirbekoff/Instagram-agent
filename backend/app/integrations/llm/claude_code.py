@@ -41,6 +41,10 @@ _SUBSCRIPTION_HELP = ("Claude Code obuna (Pro/Max) o'rniga API kalit/Console akk
                       "`claude` → /logout → /login → Claude account with subscription; "
                       "3) ~/.claude/settings.json ichida ANTHROPIC_* yoki apiKeyHelper bo'lmasin; "
                       "4) serverni yangi terminalda qayta ishga tushiring.")
+TOKEN_HELP = ("Kompyuteringizda `claude setup-token` ni qayta ishga tushirib, chiqqan tokenni "
+              "bitta qatorda, qo'shtirnoqsiz qo'ying. Saytdagi «API kalitlar → Claude Code "
+              "token» maydoni to'ldirilgan bo'lsa, u Railway'dagi CLAUDE_CODE_OAUTH_TOKEN dan "
+              "ustun turadi: yangi tokenni o'sha maydonga qo'ying yoki maydonni tozalang.")
 JSON_ONLY = ("\n\nOUTPUT RULES: reply with exactly ONE JSON object and nothing else — no markdown "
              "fences, no commentary. You have no tools; do not try to use any.")
 
@@ -58,10 +62,19 @@ def is_api_key(token: str | None) -> bool:
     return bool(token) and str(token).strip().startswith("sk-ant-api")
 
 
+def clean_token(token: str | None) -> str:
+    """Pasting from a terminal often adds line breaks inside the token, quotes around it or
+    the variable name in front of it; none of those are part of the token."""
+    t = "".join((token or "").split())
+    if t.upper().startswith("CLAUDE_CODE_OAUTH_TOKEN="):
+        t = t.split("=", 1)[1]
+    return t.strip("\"'`")
+
+
 def child_env(oauth_token: str | None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
            if k.upper() not in _STRIP_ENV and not k.upper().startswith(_STRIP_PREFIXES)}
-    token = (oauth_token or "").strip()
+    token = clean_token(oauth_token)
     if token and not is_api_key(token):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     return env
@@ -93,6 +106,8 @@ def parse_result(stdout: str, returncode: int, stderr: str) -> dict[str, Any]:
             raise LLMError(f"{_SUBSCRIPTION_HELP} ({msg})")
         if "limit" in low:
             raise LLMError(f"Claude obunangiz limiti tugadi: {msg}")
+        if "401" in low or "invalid bearer" in low:
+            raise LLMError(f"Claude Code tokeni qabul qilinmadi ({msg}). {TOKEN_HELP}")
         if "login" in low or "auth" in low or "api key" in low:
             raise LLMError(f"Claude Code'ga kirish kerak: {msg}")
         raise LLMError(f"Claude Code xatosi: {msg}")

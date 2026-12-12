@@ -154,3 +154,24 @@ async def test_api_key_in_token_field_is_rejected() -> None:
     p = ClaudeCodeProvider("claude", "", 30, oauth_token="sk-ant-api03-xyz")
     with pytest.raises(LLMError, match="API kalit"):
         await p.complete_json(system="s", user="u", max_tokens=10)
+
+
+def test_pasted_token_is_cleaned() -> None:
+    from app.integrations.llm.claude_code import child_env, clean_token
+
+    raw = '  "sk-ant-oat01-abc\n  def-ghi"  '
+    assert clean_token(raw) == "sk-ant-oat01-abcdef-ghi"
+    assert clean_token("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x") == "sk-ant-oat01-x"
+    assert child_env(raw)["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-abcdef-ghi"
+
+
+def test_rejected_token_explains_where_to_fix_it() -> None:
+    import json
+
+    from app.integrations.llm.base import LLMError
+    from app.integrations.llm.claude_code import parse_result
+
+    out = json.dumps({"is_error": True, "subtype": "success",
+                      "result": "Failed to authenticate. API Error: 401 Invalid bearer token"})
+    with pytest.raises(LLMError, match="setup-token"):
+        parse_result(out, 1, "")
