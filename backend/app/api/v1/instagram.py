@@ -33,6 +33,7 @@ from app.integrations.meta.graph import (
     exchange_instagram_login_code,
     exchange_unified_login_code,
     instagram_authorize_url,
+    unified_login_url,
 )
 from app.models import InstagramAccount, User
 from app.services import instagram_service as svc
@@ -78,8 +79,6 @@ async def account_info(account_id: uuid.UUID, _: CurrentUser, db: DbDep,
 @router.post("/accounts/token", response_model=list[AccountOut], dependencies=[Csrf])
 async def connect_token(body: TokenIn, _: Admin, db: DbDep, redis: RedisDep,
                         settings: EffectiveSettingsDep) -> list[AccountOut]:
-    if not settings.meta_graph_api_version:
-        raise ValidationFailed("Avval Kalitlar sahifasida Graph API versiyasini kiriting")
     accounts = await svc.connect_with_token(db, settings, body.access_token)
     await _fresh_start(redis)
     return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
@@ -107,9 +106,19 @@ async def oauth_start(user: Admin, redis: RedisDep, settings: EffectiveSettingsD
         return RedirectResponse(instagram_authorize_url(
             app_id=settings.instagram_app_id, redirect_uri=settings.meta_redirect_uri,
             state=state), status_code=302)
-    if not meta_configured(settings) or not settings.meta_login_url:
-        return RedirectResponse("/?view=keys&error=meta_not_configured", status_code=302)
+    if not meta_configured(settings):
+        missing = [label for label, ok in (
+            ("Meta App ID", settings.meta_app_id),
+            ("Meta App Secret", settings.meta_app_secret.get_secret_value())) if not ok]
+        msg = ("API kalitlar → Meta bo'limida quyidagini to'ldiring: " + ", ".join(missing)
+               + ". Ikkalasi ham Meta App Dashboard → App settings → Basic sahifasida turadi.")
+        return RedirectResponse("/?view=keys&" + urlencode(
+            {"error": "meta_not_configured", "msg": msg}), status_code=302)
     await redis.set(_STATE + state, json.dumps({"user_id": str(user.id), "via": "meta"}), ex=600)
+    if not settings.meta_login_url:
+        return RedirectResponse(unified_login_url(
+            version=settings.meta_graph_api_version, app_id=settings.meta_app_id,
+            redirect_uri=settings.meta_redirect_uri, state=state), status_code=302)
     parts = urlsplit(settings.meta_login_url)
     query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("state", "redirect_uri")]
     query += [("redirect_uri", settings.meta_redirect_uri), ("state", state)]

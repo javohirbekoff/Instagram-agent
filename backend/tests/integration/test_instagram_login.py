@@ -86,3 +86,26 @@ async def test_unified_login_button_connects_via_facebook(app_client, monkeypatc
     assert r.headers["location"] == "/?view=accounts&connected=1"
     accounts = (await client.get("/api/v1/instagram/accounts")).json()
     assert [(a["username"], a["login_type"]) for a in accounts] == [("brand.uz", "facebook_login")]
+
+
+async def test_button_opens_meta_dialog_with_only_app_id_and_secret(app_client) -> None:  # type: ignore[no-untyped-def]
+    client, google = app_client
+    h = await _admin(client, google)
+    r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "meta_app_id": "999000"}})
+    assert r.status_code == 200, r.text
+    r = await client.get("/api/v1/instagram/oauth/start", follow_redirects=False)
+    q = parse_qs(urlsplit(r.headers["location"]).query)
+    assert q["error"] == ["meta_not_configured"] and "Meta App Secret" in q["msg"][0]
+    assert "Meta App ID," not in q["msg"][0]
+
+    # No Login URL and no Graph version saved: the dialog is still built from the App ID.
+    r = await client.put("/api/v1/settings/keys", headers=h, json={"values": {
+        "meta_app_secret": "meta-secret"}})
+    assert r.status_code == 200, r.text
+    r = await client.get("/api/v1/instagram/oauth/start", follow_redirects=False)
+    loc = urlsplit(r.headers["location"])
+    q = parse_qs(loc.query)
+    assert loc.netloc == "www.facebook.com" and loc.path.endswith("/dialog/oauth")
+    assert q["client_id"] == ["999000"] and "instagram_manage_insights" in q["scope"][0]
+    assert q["redirect_uri"][0].endswith("/api/v1/instagram/oauth/callback") and q["state"][0]
