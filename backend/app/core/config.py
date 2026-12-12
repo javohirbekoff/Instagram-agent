@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     ai_video_model: str = "gemini-omni-1.1-flash"
     ai_images_per_day: int = Field(default=6, ge=0, le=20)
     ai_videos_per_day: int = Field(default=1, ge=0, le=5)
+    # Uzbek narrator for Reels (Azure AI Speech, uz-UZ neural voices). Empty key = music only.
+    azure_speech_key: SecretStr = SecretStr("")
+    azure_speech_region: str = ""  # e.g. eastus, westeurope (the Speech resource's region)
+    reels_voice: Literal["madina", "sardor", "off"] = "madina"
 
     # ---- S3-compatible storage ----
     s3_endpoint_url: str = ""
