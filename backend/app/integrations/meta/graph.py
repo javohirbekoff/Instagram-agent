@@ -57,6 +57,13 @@ def classify_error(status: int, payload: dict[str, Any]) -> MetaError:
     if code == 190 or status == 401:
         return MetaTokenInvalid(f"Instagram token yaroqsiz yoki muddati o'tgan: {msg}",
                                 meta_code=code, subcode=sub, http_status=status)
+    if "api access blocked" in msg.lower():
+        return MetaPermissionError(
+            "Meta ilovangiz bloklangan (API access blocked). developers.facebook.com/apps → "
+            "ilovangiz: yuqoridagi ogohlantirish va Required actions (Data Use Checkup, "
+            "Business verification) ni bajaring, App settings → Basic'da Privacy Policy URL "
+            "kiriting va App Mode'ni Live qiling. Keyin tokenni qayta yarating.",
+            meta_code=code, subcode=sub, http_status=status)
     if code in (10, 200) or (isinstance(code, int) and 200 <= code < 300):
         return MetaPermissionError(f"Ruxsat yetarli emas: {msg}", meta_code=code, subcode=sub,
                                    http_status=status)
