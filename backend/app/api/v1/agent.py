@@ -54,6 +54,11 @@ async def command_history(_: CurrentUser, redis: RedisDep) -> list[dict[str, Any
     return await commands.history(redis)
 
 
+@router.delete("/agent/commands", dependencies=[Csrf])
+async def clear_command_history(_: Admin, redis: RedisDep) -> dict[str, int]:
+    return {"deleted": await commands.clear_history(redis)}
+
+
 @router.get("/agent/plan")
 async def plan(_: CurrentUser, db: DbDep) -> list[dict[str, Any]]:
     return await commands.upcoming_plan(db)
