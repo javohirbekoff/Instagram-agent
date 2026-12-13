@@ -202,6 +202,118 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(UTC).isoformat()
 
 
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _fill_days(lo: datetime, hi: datetime, values: dict[str, float]) -> list[tuple[str, float]]:
+    """One point per day of the window (missing days are 0), oldest first."""
+    out: list[tuple[str, float]] = []
+    day = lo.date()
+    while day <= hi.date():
+        out.append((day.isoformat(), float(values.get(day.isoformat(), 0.0))))
+        day = day.fromordinal(day.toordinal() + 1)
+    return out
+
+
+def _num(v: Any) -> float | None:
+    """A metric value: a number, or {"value": n} / {"count": n}, or a dict of such parts."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int | float):
+        return float(v)
+    if isinstance(v, str) and v.strip().isdigit():
+        return float(v)
+    if isinstance(v, dict):
+        for k in ("value", "count", "total", "total_count"):
+            if k in v:
+                n = _num(v[k])
+                if n is not None:
+                    return n
+        parts = [_num(x) for x in v.values() if isinstance(x, dict)]
+        parts = [x for x in parts if x is not None]
+        if parts:
+            return float(sum(parts))
+    return None
+
+
+# Instagram's private names -> the names the dashboard uses (same as the Graph API)
+_MEDIA_KEYS = {
+    "reach_count": "reach", "reach": "reach",
+    "impression_count": "impressions", "impressions": "impressions",
+    "view_count": "views", "views": "views", "video_view_count": "views", "play_count": "views",
+    "owner_profile_views_count": "profile_views", "profile_views": "profile_views",
+    "profile_view_count": "profile_views", "profile_visits": "profile_views",
+    "share_count": "shares", "shares": "shares", "save_count": "saved", "saves": "saved",
+    "saved": "saved", "like_count": "likes", "comment_count": "comments",
+    "follow_count": "follows", "follows": "follows", "bio_link_click": "website_clicks",
+    "website_clicks": "website_clicks", "total_interactions": "total_interactions",
+}
+
+
+def parse_media_insights(payload: dict[str, Any]) -> dict[str, float]:
+    """``Client.insights_media`` result -> {metric: value}. Unknown fields are ignored."""
+    out: dict[str, float] = {}
+    node = payload.get("inline_insights_node") or {}
+    sources: list[dict[str, Any]] = [payload]
+    if isinstance(node, dict):
+        if isinstance(node.get("metrics"), dict):
+            sources.append(node["metrics"])
+        sources.append(node)
+    for src in sources:  # later (more specific) sources win
+        for key, val in src.items():
+            name = _MEDIA_KEYS.get(str(key).lower())
+            if name is None:
+                continue
+            n = _num(val)
+            if n is not None:
+                out[name] = n
+    if "views" not in out and "impressions" in out:
+        out["views"] = out["impressions"]
+    out.pop("impressions", None)
+    return out
+
+
+_ACCOUNT_PATTERNS = (  # (substring of the field name, dashboard metric)
+    ("accounts_engaged", "accounts_engaged"), ("engaged", "accounts_engaged"),
+    ("profile_visit", "profile_views"), ("profile_view", "profile_views"),
+    ("website", "website_clicks"), ("impression", "views"), ("reach", "reach"),
+)
+
+
+def parse_account_insights(payload: dict[str, Any]
+                           ) -> tuple[dict[str, float], list[tuple[str, float]]]:
+    """``Client.insights_account`` result -> (totals, daily reach series). Reads only fields
+    whose names clearly say what they are; returns empty results for anything else."""
+    totals: dict[str, float] = {}
+    series: list[tuple[str, float]] = []
+
+    def walk(obj: Any, depth: int) -> None:
+        nonlocal series
+        if depth > 5 or not isinstance(obj, dict):
+            return
+        for key, val in obj.items():
+            k = str(key).lower()
+            if k.endswith("_graph") and "reach" in k and not series and isinstance(val, dict):
+                pts = val.get("data_points") or []
+                parsed = [(str(p.get("label")), _num(p.get("value"))) for p in pts
+                          if isinstance(p, dict)]
+                series = [(d, v) for d, v in parsed if v is not None]
+                continue
+            if k.endswith(("_count", "_metric_count", "_total")) or k in {"reach", "impressions"}:
+                for pat, name in _ACCOUNT_PATTERNS:
+                    if pat in k and name not in totals:
+                        n = _num(val)
+                        if n is not None and not k.startswith(("follower", "followers")):
+                            totals[name] = n
+                        break
+            if isinstance(val, dict):
+                walk(val, depth + 1)
+
+    walk(payload, 0)
+    return totals, series
+
+
 class SessionGraph:
     """Drop-in for MetaGraph on accounts connected with cookies."""
 
@@ -215,6 +327,10 @@ class SessionGraph:
         self._lock = threading.Lock()
         self._transport = http_transport
         self.version = "session"
+        self._no_insights: set[str] = set()
+        self._series: list[tuple[str, float]] | None = None
+        self._series_metric = "reach"
+        self.insights_available = False
 
     # -- plumbing
     def _cl(self) -> Any:
@@ -330,17 +446,42 @@ class SessionGraph:
         code = getattr(media, "code", None)
         return f"https://www.instagram.com/p/{code}/" if code else None
 
-    # -- analytics (the private API has no insights: only what is public on each post)
+    # -- analytics. Professional (Business/Creator) accounts get Instagram's own insights through
+    # the private "ads/graphql" endpoints; anything those do not return is computed from the
+    # public numbers of each post (likes, comments, plays). Nothing is estimated.
+    def _insights_once(self, kind: str, fn: Callable[[Any], Any]) -> Any:
+        """Run one insights call; None when Instagram offers no insights for it."""
+        if kind in self._no_insights:
+            return None
+        try:
+            return fn(self._cl())
+        except Exception as exc:
+            err = map_error(exc)
+            if isinstance(err, MetaTokenInvalid):
+                raise err from exc
+            names = {c.__name__ for c in type(exc).__mro__}
+            if "MediaError" not in names or err.retryable:  # one post without data: go on
+                self._no_insights.add(kind)  # personal account / blocked / throttled: stop
+            return None
+
     async def media_insights(self, media_id: str, metrics: list[str]) -> dict[str, float]:
-        media = await self._call(lambda cl: cl.media_info(media_id.split("_")[0]))
+        pk = media_id.split("_")[0]
+        media = await self._call(lambda cl: cl.media_info(pk))
         out: dict[str, float] = {}
-        if getattr(media, "play_count", None) is not None and "views" in metrics:
-            out["views"] = float(media.play_count)
-        if "likes" in metrics:
-            out["likes"] = float(media.like_count or 0)
-        if "comments" in metrics:
-            out["comments"] = float(media.comment_count or 0)
-        return out
+        views = getattr(media, "play_count", None) or getattr(media, "view_count", None)
+        if views is not None:
+            out["views"] = float(views)
+        out["likes"] = float(media.like_count or 0)
+        out["comments"] = float(media.comment_count or 0)
+        payload = await asyncio.to_thread(self._insights_once, "media",
+                                          lambda cl: cl.insights_media(pk))
+        if isinstance(payload, dict):
+            out.update(parse_media_insights(payload))
+        if "total_interactions" not in out:
+            out["total_interactions"] = sum(out.get(k, 0.0) for k in (
+                "likes", "comments", "saved", "shares"))
+        return {k: v for k, v in out.items() if k in metrics or k == "total_interactions"} \
+            if metrics else out
 
     async def media_counts(self, media_id: str) -> dict[str, float]:
         media = await self._call(lambda cl: cl.media_info(media_id.split("_")[0]))
@@ -349,13 +490,75 @@ class SessionGraph:
 
     async def account_insights(self, ig_user_id: str, *, since: int, until: int
                                ) -> dict[str, float]:
-        raise MetaPermissionError("Cookies orqali ulangan akkauntda Instagram statistikasi "
-                                  "(qamrov, ko'rishlar) mavjud emas — faqat layk va izohlar "
-                                  "soni ko'rinadi.")
+        """Account totals for [since, until): Instagram's own numbers where it gives them,
+        otherwise sums over the posts published in the window."""
+        medias = await self._call(lambda cl: cl.user_medias(ig_user_id, amount=60))
+        lo = datetime.fromtimestamp(since, UTC)
+        hi = datetime.fromtimestamp(until, UTC)
+        window = [m for m in medias if m.taken_at and lo <= _aware(m.taken_at) < hi]
+        out: dict[str, float] = {"posts": float(len(window)),
+                                 "likes": float(sum(m.like_count or 0 for m in window)),
+                                 "comments": float(sum(m.comment_count or 0 for m in window))}
+        plays = [getattr(m, "play_count", None) or getattr(m, "view_count", None)
+                 for m in window]
+        if any(p is not None for p in plays):
+            out["views"] = float(sum(p or 0 for p in plays))
+        daily: dict[str, dict[str, float]] = {}
+        post_sums: dict[str, float] = {}
+        for m in window[:12]:  # a few posts only: every call is one more private request
+            day = _aware(m.taken_at).date().isoformat()
+            d = daily.setdefault(day, {})
+            d["interactions"] = d.get("interactions", 0.0) + (m.like_count or 0) + (
+                m.comment_count or 0)
+            pk = str(getattr(m, "pk", None) or str(m.id).split("_")[0])
+            payload = await asyncio.to_thread(
+                self._insights_once, "media", lambda cl, pk=pk: cl.insights_media(pk))
+            if not isinstance(payload, dict):
+                continue
+            mi = parse_media_insights(payload)
+            for key in ("reach", "views", "profile_views", "saved", "shares", "follows",
+                        "website_clicks"):
+                if key in mi:
+                    post_sums[key] = post_sums.get(key, 0.0) + mi[key]
+            if "reach" in mi:
+                d["reach"] = d.get("reach", 0.0) + mi["reach"]
+        for key in ("reach", "profile_views", "follows", "website_clicks", "shares"):
+            if key in post_sums:
+                out[key] = post_sums[key]
+        if "saved" in post_sums:
+            out["saves"] = post_sums["saved"]
+        if "views" in post_sums:
+            out["views"] = max(out.get("views", 0.0), post_sums["views"])
+        out["total_interactions"] = out["likes"] + out["comments"] + out.get("saves", 0.0) + \
+            out.get("shares", 0.0)
+        account = await asyncio.to_thread(self._insights_once, "account",
+                                        lambda cl: cl.insights_account())
+        series: list[tuple[str, float]] = []
+        if isinstance(account, dict):
+            totals, series = parse_account_insights(account)
+            out.update(totals)  # Instagram's own account totals win over the post sums
+        if not series and any("reach" in d for d in daily.values()):
+            series = [(day, d.get("reach", 0.0)) for day, d in sorted(daily.items())]
+            self._series_metric = "reach"
+        elif series:
+            self._series_metric = "reach"
+        else:
+            series = _fill_days(lo, hi, {k: v.get("interactions", 0.0)
+                                         for k, v in daily.items()})
+            self._series_metric = "interactions"
+        self._series = series
+        self.insights_available = "reach" in out
+        return out
 
     async def reach_series(self, ig_user_id: str, *, since: int, until: int
                            ) -> list[tuple[str, float]]:
-        return []
+        if self._series is None:
+            await self.account_insights(ig_user_id, since=since, until=until)
+        return list(self._series or [])
+
+    @property
+    def series_metric(self) -> str:
+        return self._series_metric
 
     async def recent_media(self, ig_user_id: str, limit: int = 12) -> list[dict[str, Any]]:
         medias = await self._call(lambda cl: cl.user_medias(ig_user_id, amount=limit))
@@ -368,7 +571,8 @@ class SessionGraph:
                 "media_product_type": "REELS" if product == "clips" else "FEED",
                 "timestamp": _iso(m.taken_at),
                 "permalink": f"https://www.instagram.com/p/{m.code}/" if m.code else None,
-                "like_count": m.like_count, "comments_count": m.comment_count})
+                "like_count": m.like_count, "comments_count": m.comment_count,
+                "views": getattr(m, "play_count", None) or getattr(m, "view_count", None)})
         return out
 
     # -- comments

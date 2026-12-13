@@ -252,6 +252,7 @@ async def account_overview(db: AsyncSession, settings: Settings, *, days: int = 
     perf = await performance(db, account.id if account else None, days=max(days, 30))
     out: dict[str, Any] = {
         "days": days, "account": None, "insights": {}, "reach_series": [], "errors": [],
+        "series_metric": "reach", "media": [], "notes": [],
         "performance": perf, "best_hours": best_hours(perf["posts"], settings.timezone),
     }
     if account is None:
@@ -264,7 +265,8 @@ async def account_overview(db: AsyncSession, settings: Settings, *, days: int = 
             out.update(live)
             return out
     live: dict[str, Any] = {"account": {"username": account.username}, "insights": {},
-                            "reach_series": [], "errors": []}
+                            "reach_series": [], "series_metric": "reach", "media": [],
+                            "notes": [], "errors": []}
     try:
         _acc, graph = await graph_for_account(db, settings, account.id)
         info = await graph.account_info(account.ig_user_id)
@@ -282,12 +284,58 @@ async def account_overview(db: AsyncSession, settings: Settings, *, days: int = 
                 "ruxsatni qo'shing va «Instagram orqali ulash» ni qayta bosing.")
         live["reach_series"] = await graph.reach_series(account.ig_user_id, since=since,
                                                         until=until)
+        live["series_metric"] = getattr(graph, "series_metric", "reach")
+        try:
+            live["media"] = media_table(await graph.recent_media(account.ig_user_id, limit=24),
+                                        info.get("followers_count"))
+        except MetaTokenInvalid:
+            raise
+        except AppError as exc:  # the post table is extra: the rest of the dashboard stays
+            log.warning("recent media for dashboard failed: %s", exc.message)
+        ins = live["insights"]
+        if graph.host == "session" and "reach" not in ins:
+            live["notes"].append(
+                "Qamrov va profil tashriflarini Instagram faqat Professional (Business yoki "
+                "Creator) akkauntga beradi. Instagram ilovasida: Sozlamalar → Akkaunt turi → "
+                "Professional akkauntga o'tish. O'tgandan keyin bu raqamlar o'zi chiqadi. "
+                "Hozircha like, izoh va ko'rishlar postlardan hisoblandi.")
+        followers = info.get("followers_count")
+        if followers and isinstance(ins.get("total_interactions"), int | float):
+            posts = ins.get("posts") or len([m for m in live["media"]
+                                             if m["timestamp"] and m["timestamp"] >= _iso_ts(since)])
+            if posts:
+                ins["engagement_rate"] = round(ins["total_interactions"] / posts / followers
+                                               * 100, 2)
     except AppError as exc:
         live["errors"].append(exc.message)
     if redis is not None and not live["errors"]:
         await redis.set(cache_key, json.dumps(live), ex=900)
     out.update(live)
     return out
+
+
+def _iso_ts(ts: int) -> str:
+    from datetime import UTC, datetime
+    return datetime.fromtimestamp(ts, UTC).isoformat()
+
+
+def media_table(media: list[dict[str, Any]], followers: int | None) -> list[dict[str, Any]]:
+    """The account's latest posts (made by the agent or not) with their public numbers.
+    ER = (likes + comments) / followers, the standard public engagement rate."""
+    rows = []
+    for m in media:
+        likes = m.get("like_count")
+        comments = m.get("comments_count")
+        inter = (likes or 0) + (comments or 0)
+        rows.append({
+            "id": str(m.get("id") or ""), "timestamp": m.get("timestamp"),
+            "caption": (m.get("caption") or "")[:120],
+            "format": "REELS" if m.get("media_product_type") == "REELS" else (
+                "CAROUSEL" if m.get("media_type") == "CAROUSEL_ALBUM" else "FEED"),
+            "permalink": m.get("permalink"), "likes": likes, "comments": comments,
+            "views": m.get("views"),
+            "engagement_rate": round(inter / followers * 100, 2) if followers else None})
+    return rows
 
 
 # ------------------------------------------------------------------ one post in detail
