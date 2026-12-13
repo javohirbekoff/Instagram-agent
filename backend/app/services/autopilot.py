@@ -979,6 +979,8 @@ async def status(db: AsyncSession, settings: Settings, redis: Any = None) -> dic
         mode = "stopped"
     elif paused and paused > now:
         mode = "paused"
+    elif acc is not None and acc.status == "reauth_required":
+        mode = "reauth"
     elif not llm_ready or acc is None:
         mode = "waiting"
     else:

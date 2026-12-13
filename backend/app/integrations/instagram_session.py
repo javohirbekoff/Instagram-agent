@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -142,6 +142,8 @@ def map_error(exc: Exception) -> MetaError:
                 "ChallengeUnknownStep", "SelectContactPointRecoveryForm",
                 "RecaptchaChallengeForm", "ConsentRequired", "GeoBlockRequired"}:
         return MetaTokenInvalid(f"{_RELOGIN_HELP} ({name})")
+    if names & {"ClientUnauthorizedError"} or ("401" in detail and "Unauthorized" in detail):
+        return MetaTokenInvalid(f"{_RELOGIN_HELP} (401)")
     if names & {"PleaseWaitFewMinutes", "RateLimitError", "ClientThrottledError"}:
         return MetaError("Instagram vaqtincha cheklov qo'ydi — biroz kutib qayta uriniladi "
                          f"({name})", retryable=True)
@@ -181,7 +183,7 @@ def login_with_cookies(cookies: SessionCookies, *, client_factory: ClientFactory
             except Exception:  # noqa: S110 — optional, the session works without it
                 pass
         pk = str(getattr(cl, "user_id", None) or cookies.ds_user_id or "")
-        user = cl.user_info(pk)
+        user = cl.user_info_v1(pk)
     except AssertionError as exc:
         raise MetaTokenInvalid("Cookies ichidagi sessionid noto'g'ri") from exc
     except Exception as exc:
@@ -320,8 +322,12 @@ class SessionGraph:
     host = SESSION_HOST
 
     def __init__(self, state: dict[str, Any], *, client_factory: ClientFactory | None = None,
-                 http_transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 http_transport: httpx.AsyncBaseTransport | None = None,
+                 on_invalid: Callable[[MetaTokenInvalid], Awaitable[None]] | None = None
+                 ) -> None:
         self._state = state
+        self._on_invalid = on_invalid
+        self._invalid: MetaTokenInvalid | None = None
         self._factory = client_factory or _default_client
         self._client: Any = None
         self._lock = threading.Lock()
@@ -344,6 +350,19 @@ class SessionGraph:
                 self._client = cl
             return self._client
 
+    async def _guard(self, fn: Callable[[], Any]) -> Any:
+        """Run blocking client code in a thread. Once Instagram says the session is dead, make no
+        more requests with it and tell the owner (``on_invalid``) exactly once."""
+        if self._invalid is not None:
+            raise self._invalid
+        try:
+            return await asyncio.to_thread(fn)
+        except MetaTokenInvalid as exc:
+            self._invalid = exc
+            if self._on_invalid is not None:
+                await self._on_invalid(exc)
+            raise
+
     async def _call(self, fn: Callable[[Any], Any]) -> Any:
         def run() -> Any:
             try:
@@ -353,7 +372,7 @@ class SessionGraph:
             except Exception as exc:
                 raise map_error(exc) from exc
 
-        return await asyncio.to_thread(run)
+        return await self._guard(run)
 
     def current_state(self) -> dict[str, Any]:
         """Updated cookies after use (Instagram rotates some of them)."""
@@ -381,13 +400,13 @@ class SessionGraph:
     # -- accounts
     async def discover_accounts(self) -> list[DiscoveredAccount]:
         uid = str(self._state.get("user_id") or "")
-        user = await self._call(lambda cl: cl.user_info(uid))
+        user = await self._call(lambda cl: cl.user_info_v1(uid))
         return [DiscoveredAccount(str(user.pk), str(user.username), user.full_name or None,
                                   str(user.profile_pic_url) if user.profile_pic_url else None,
                                   SESSION_HOST)]  # type: ignore[arg-type]
 
     async def account_info(self, ig_user_id: str) -> dict[str, Any]:
-        user = await self._call(lambda cl: cl.user_info(ig_user_id, use_cache=False))
+        user = await self._call(lambda cl: cl.user_info_v1(ig_user_id))
         return {"username": user.username, "name": user.full_name,
                 "profile_picture_url": str(user.profile_pic_url) if user.profile_pic_url
                 else None, "followers_count": user.follower_count,
@@ -395,7 +414,7 @@ class SessionGraph:
 
     async def biography(self, ig_user_id: str) -> str:
         try:
-            user = await self._call(lambda cl: cl.user_info(ig_user_id))
+            user = await self._call(lambda cl: cl.user_info_v1(ig_user_id))
         except MetaError:
             return ""
         return " ".join(x for x in (user.full_name or "", user.biography or "") if x).strip()
@@ -473,8 +492,8 @@ class SessionGraph:
             out["views"] = float(views)
         out["likes"] = float(media.like_count or 0)
         out["comments"] = float(media.comment_count or 0)
-        payload = await asyncio.to_thread(self._insights_once, "media",
-                                          lambda cl: cl.insights_media(pk))
+        payload = await self._guard(lambda: self._insights_once(
+            "media", lambda cl: cl.insights_media(pk)))
         if isinstance(payload, dict):
             out.update(parse_media_insights(payload))
         if "total_interactions" not in out:
@@ -511,8 +530,8 @@ class SessionGraph:
             d["interactions"] = d.get("interactions", 0.0) + (m.like_count or 0) + (
                 m.comment_count or 0)
             pk = str(getattr(m, "pk", None) or str(m.id).split("_")[0])
-            payload = await asyncio.to_thread(
-                self._insights_once, "media", lambda cl, pk=pk: cl.insights_media(pk))
+            payload = await self._guard(lambda pk=pk: self._insights_once(
+                "media", lambda cl: cl.insights_media(pk)))
             if not isinstance(payload, dict):
                 continue
             mi = parse_media_insights(payload)
@@ -531,8 +550,8 @@ class SessionGraph:
             out["views"] = max(out.get("views", 0.0), post_sums["views"])
         out["total_interactions"] = out["likes"] + out["comments"] + out.get("saves", 0.0) + \
             out.get("shares", 0.0)
-        account = await asyncio.to_thread(self._insights_once, "account",
-                                        lambda cl: cl.insights_account())
+        account = await self._guard(lambda: self._insights_once(
+            "account", lambda cl: cl.insights_account()))
         series: list[tuple[str, float]] = []
         if isinstance(account, dict):
             totals, series = parse_account_insights(account)

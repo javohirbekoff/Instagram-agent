@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -151,6 +151,32 @@ async def connect_with_token(db: AsyncSession, settings: Settings, token: str,
     return saved
 
 
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+COOKIES_EXPIRED = (
+    "Instagram cookies eskirdi — Instagram bu sessiyani yopdi. Avtopilot, avtojavoblar va "
+    "statistika to'xtatildi. Brauzerda instagram.com ga qayta kiring (tekshiruv so'rasa, "
+    "telefoningizdan tasdiqlang), yangi cookies'ni eksport qiling va «Cookies orqali ulash» "
+    "orqali qayta ulang.")
+
+
+async def mark_session_expired(db: AsyncSession, account: InstagramAccount,
+                               exc: MetaTokenInvalid) -> None:
+    """Instagram rejected the cookies: stop every job that uses this account until reconnect."""
+    if account.status == "reauth_required":
+        return
+    account.status = "reauth_required"
+    db.add(ActivityLog(actor_type="system", actor_id="instagram", action="session_expired",
+                       entity_type="instagram_account", entity_id=str(account.id),
+                       level="error", message=COOKIES_EXPIRED,
+                       data={"code": exc.code, "cause": exc.message[:300]}))
+    await db.commit()
+    log.warning("instagram cookies session for @%s rejected: %s", account.username,
+                exc.message[:200])
+
+
 async def graph_for_account(db: AsyncSession, settings: Settings,
                             account_id: uuid.UUID) -> tuple[InstagramAccount, MetaGraph]:
     account = await db.get(InstagramAccount, account_id)
@@ -166,7 +192,13 @@ async def graph_for_account(db: AsyncSession, settings: Settings,
             state = json.loads(token)
         except json.JSONDecodeError as exc:
             raise ValidationFailed("Cookies ma'lumoti buzilgan — cookies'ni qayta yuklang") from exc
-        return account, SessionGraph(state)  # type: ignore[return-value]
+        if account.status == "reauth_required":  # never retry a dead session: it looks like a bot
+            raise MetaTokenInvalid(COOKIES_EXPIRED)
+
+        async def on_invalid(exc: MetaTokenInvalid) -> None:
+            await mark_session_expired(db, account, exc)
+
+        return account, SessionGraph(state, on_invalid=on_invalid)  # type: ignore[return-value]
     return account, MetaGraph(version=settings.meta_graph_api_version, token=token,
                               host=_PROVIDER_TO_HOST[cred.provider])
 
@@ -364,8 +396,9 @@ async def _run_publish(db: AsyncSession, *, sp: ScheduledPost, item: ContentItem
         if sp.status == "manual_action_required":
             raise
         sp.last_error = _error_payload(exc)
-        retry = (allow_retry and isinstance(exc, MetaError) and exc.retryable
-                 and sp.attempts < sp.max_attempts)
+        session_dead = isinstance(exc, MetaTokenInvalid) and account.login_type == "session"
+        retry = (allow_retry and isinstance(exc, MetaError)
+                 and (exc.retryable or session_dead) and sp.attempts < sp.max_attempts)
         if retry:
             delay_min = min(2 ** sp.attempts, 60)
             sp.status, item.status = "scheduled", "scheduled"
@@ -479,6 +512,15 @@ async def publish_scheduled(db: AsyncSession, settings: Settings, sp: ScheduledP
         return
     try:
         account, graph = await graph_for_account(db, settings, sp.instagram_account_id)
+    except MetaTokenInvalid as exc:
+        # The account must be reconnected: keep the post and try again later (up to a day late)
+        if now_utc() - _aware(sp.scheduled_at) < timedelta(hours=24):
+            sp.status, sp.last_error = "scheduled", _error_payload(exc)
+            sp.next_attempt_at = now_utc() + timedelta(minutes=30)
+        else:
+            sp.status, item.status, sp.last_error = "failed", "failed", _error_payload(exc)
+        await db.commit()
+        return
     except AppError as exc:
         sp.status, item.status, sp.last_error = "failed", "failed", _error_payload(exc)
         await db.commit()
