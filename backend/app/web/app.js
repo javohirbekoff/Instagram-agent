@@ -639,6 +639,7 @@
     paused: ["Vaqtincha to'xtagan", "Xatodan keyin biroz kutib, o'zi qayta urinadi."],
     stopped: ["To'xtatildi", "24 soatda 3 ta joylash xatosi. Sababini Postlar bo'limida ko'ring va «Davom ettirish»ni bosing."],
     waiting: ["Kutmoqda", "AI yoki Instagram akkaunt ulanmagan."],
+    reauth: ["To'xtatildi: cookies eskirdi", "Instagram sessiyani yopdi. Brauzerdan yangi cookies olib, «Cookies orqali ulash» orqali qayta ulang — avtopilot o'zi davom etadi."],
   };
   const AP_KEYS = ["autopilot_niche", "autopilot_audience", "autopilot_language", "autopilot_brand_voice", "autopilot_cta",
     "autopilot_banned_topics", "autopilot_posts_per_day", "autopilot_reels_per_day", "autopilot_stories_per_day",

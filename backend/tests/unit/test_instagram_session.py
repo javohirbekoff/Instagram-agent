@@ -84,7 +84,7 @@ class FakeClient:
         self.settings = s
         return True
 
-    def user_info(self, pk: str, use_cache: bool = True) -> NS:
+    def user_info_v1(self, pk: str) -> NS:
         return NS(pk=pk, username="xasan_shop", full_name="Xasan", biography="Do'kon",
                   profile_pic_url="https://cdn/p.jpg", follower_count=120, media_count=7)
 
@@ -279,3 +279,10 @@ async def test_session_insights_stop_after_login_loss() -> None:
     with pytest.raises(MetaTokenInvalid):
         await g.account_insights("1", since=0, until=int(datetime(2026, 12, 13,
                                                                      tzinfo=UTC).timestamp()))
+
+
+def test_http_401_means_cookies_expired() -> None:
+    err = map_error(_exc("ClientUnauthorizedError"))
+    assert isinstance(err, MetaTokenInvalid)
+    plain = map_error(Exception("401 Client Error: Unauthorized for url: https://x/graphql/query/"))
+    assert isinstance(plain, MetaTokenInvalid)
