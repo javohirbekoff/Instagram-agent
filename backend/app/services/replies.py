@@ -273,7 +273,7 @@ async def _default_graph(db: AsyncSession, settings: Settings,
 
 async def _dm_channel(graph: MetaGraph, settings: Settings, account: InstagramAccount
                       ) -> tuple[MetaGraph, str] | None:
-    if graph.host == "instagram":
+    if graph.host in ("instagram", "session"):  # these send Direct messages themselves
         return graph, "me"
     page = await graph.messaging_page(account.ig_user_id)
     if page is None:

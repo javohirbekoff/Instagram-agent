@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import uuid
 from dataclasses import dataclass
@@ -24,6 +26,12 @@ from app.integrations.meta.graph import (
     MetaTokenInvalid,
     refresh_instagram_token,
 )
+from app.integrations.instagram_session import (
+    CookieFormatError,
+    SessionGraph,
+    login_with_cookies,
+    parse_cookies,
+)
 from app.integrations.storage import Storage, get_storage
 from app.models import (
     ActivityLog,
@@ -42,6 +50,7 @@ from app.services.media_validation import prepare_instagram_image
 log = logging.getLogger("app.instagram")
 
 _HOST_TO_PROVIDER: dict[Host, str] = {"facebook": "facebook", "instagram": "instagram"}
+SESSION_PROVIDER = "instagram_session"
 _PROVIDER_TO_HOST: dict[str, Host] = {"facebook": "facebook", "instagram": "instagram"}
 
 
@@ -152,8 +161,55 @@ async def graph_for_account(db: AsyncSession, settings: Settings,
     if cred is None:
         raise ValidationFailed("Bu akkaunt uchun token yo'q — qayta ulang")
     token = _cipher(settings).decrypt(cred.access_token_encrypted)
+    if cred.provider == SESSION_PROVIDER:
+        try:
+            state = json.loads(token)
+        except json.JSONDecodeError as exc:
+            raise ValidationFailed("Cookies ma'lumoti buzilgan — cookies'ni qayta yuklang") from exc
+        return account, SessionGraph(state)  # type: ignore[return-value]
     return account, MetaGraph(version=settings.meta_graph_api_version, token=token,
                               host=_PROVIDER_TO_HOST[cred.provider])
+
+
+async def connect_with_cookies(db: AsyncSession, settings: Settings, cookies_text: str,
+                               *, client_factory: Any = None) -> list[InstagramAccount]:
+    """Unofficial: sign in with the owner's Instagram browser cookies (sessionid)."""
+    try:
+        cookies = parse_cookies(cookies_text)
+    except CookieFormatError as exc:
+        raise ValidationFailed(str(exc)) from exc
+    state, acc = await asyncio.to_thread(login_with_cookies, cookies,
+                                         client_factory=client_factory)
+    ws = await _workspace(db)
+    cipher = _cipher(settings)
+    row = (await db.execute(
+        select(InstagramAccount).where(InstagramAccount.ig_user_id == acc.ig_user_id)
+    )).scalar_one_or_none()
+    if row is None:
+        row = InstagramAccount(admin_account_id=ws.id, ig_user_id=acc.ig_user_id,
+                               username=acc.username or acc.ig_user_id, login_type="session")
+        db.add(row)
+    row.username = acc.username or row.username
+    row.name = acc.name
+    row.profile_picture_url = acc.profile_picture_url
+    row.login_type = "session"
+    row.status = "connected"
+    row.connected_at = now_utc()
+    await db.flush()
+    for c in (await db.execute(select(OAuthCredential).where(
+            OAuthCredential.instagram_account_id == row.id))).scalars().all():
+        await db.delete(c)  # one active connection per account
+    await db.flush()
+    db.add(OAuthCredential(
+        instagram_account_id=row.id, provider=SESSION_PROVIDER,
+        access_token_encrypted=cipher.encrypt(json.dumps(state)), token_type="cookies",
+        last_refreshed_at=now_utc(), key_version=cipher.active_key_version, status="valid"))
+    db.add(ActivityLog(actor_type="system", action="instagram_connected",
+                       entity_type="instagram_account", entity_id=str(row.id), level="warning",
+                       message=f"@{row.username} cookies orqali ulandi (norasmiy usul)",
+                       data={"host": "session"}))
+    await db.commit()
+    return [row]
 
 
 async def disconnect(db: AsyncSession, account_id: uuid.UUID) -> None:

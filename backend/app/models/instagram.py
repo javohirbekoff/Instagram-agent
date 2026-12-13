@@ -19,7 +19,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base, Timestamps, UUIDPk, enum_check
 
 IG_ACCOUNT_STATUS = ("connected", "token_expiring", "reauth_required", "disconnected")
-LOGIN_TYPES = ("instagram_login", "facebook_login")
+LOGIN_TYPES = ("instagram_login", "facebook_login", "session")
+CREDENTIAL_PROVIDERS = ("instagram", "facebook", "instagram_session")
 
 
 class InstagramAccount(UUIDPk, Timestamps, Base):
@@ -49,7 +50,7 @@ class OAuthCredential(UUIDPk, Timestamps, Base):
 
     __tablename__ = "oauth_credentials"
     __table_args__ = (
-        enum_check("provider", ("instagram", "facebook")),
+        enum_check("provider", CREDENTIAL_PROVIDERS),
         enum_check("status", ("valid", "expiring", "expired", "revoked")),
         UniqueConstraint("instagram_account_id", "provider"),
         Index("ix_oauth_credentials_expires_at", "expires_at"),

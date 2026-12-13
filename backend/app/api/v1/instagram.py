@@ -60,6 +60,11 @@ class TokenIn(BaseModel):
     access_token: str = Field(min_length=20, max_length=4000)
 
 
+class CookiesIn(BaseModel):
+    cookies: str = Field(min_length=20, max_length=200_000)
+    accept_risk: bool = False
+
+
 @router.get("/accounts", response_model=list[AccountOut])
 async def list_accounts(_: CurrentUser, db: DbDep) -> list[AccountOut]:
     rows = (await db.execute(select(InstagramAccount).where(
@@ -80,6 +85,20 @@ async def account_info(account_id: uuid.UUID, _: CurrentUser, db: DbDep,
 async def connect_token(body: TokenIn, _: Admin, db: DbDep, redis: RedisDep,
                         settings: EffectiveSettingsDep) -> list[AccountOut]:
     accounts = await svc.connect_with_token(db, settings, body.access_token)
+    await _fresh_start(redis)
+    return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
+                       profile_picture_url=a.profile_picture_url, status=a.status,
+                       login_type=a.login_type) for a in accounts]
+
+
+@router.post("/accounts/cookies", response_model=list[AccountOut], dependencies=[Csrf])
+async def connect_cookies(body: CookiesIn, _: Admin, db: DbDep, redis: RedisDep,
+                          settings: EffectiveSettingsDep) -> list[AccountOut]:
+    """Unofficial connection with the owner's Instagram browser cookies (see the warning)."""
+    if not body.accept_risk:
+        raise ValidationFailed("Avval xavfni tasdiqlang: cookies usuli Instagram qoidalariga "
+                               "zid, akkaunt tekshiruvga tushishi yoki bloklanishi mumkin.")
+    accounts = await svc.connect_with_cookies(db, settings, body.cookies)
     await _fresh_start(redis)
     return [AccountOut(id=a.id, ig_user_id=a.ig_user_id, username=a.username, name=a.name,
                        profile_picture_url=a.profile_picture_url, status=a.status,
