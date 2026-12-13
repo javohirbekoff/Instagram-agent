@@ -431,6 +431,23 @@
     } catch (e) { show("accMsg", "error", e.message); }
   }));
 
+  $("cookieBtn").addEventListener("click", (ev) => busy(ev.target, "Ulanmoqda…", async () => {
+    let text = $("cookieText").value.trim();
+    const file = $("cookieFile").files[0];
+    if (!text && file) {
+      if (file.size > 200000) return show("cookieMsg", "error", "Fayl juda katta — faqat instagram.com cookies'ini eksport qiling");
+      text = (await file.text()).trim();
+    }
+    if (!text) return show("cookieMsg", "error", "Cookies faylini tanlang yoki matnini qo'ying");
+    if (!$("cookieRisk").checked) return show("cookieMsg", "error", "Avval xavfni tasdiqlang (belgini qo'ying)");
+    try {
+      const accs = await api("/api/v1/instagram/accounts/cookies", { method: "POST", body: { cookies: text, accept_risk: true } });
+      $("cookieText").value = ""; $("cookieFile").value = "";
+      show("cookieMsg", "success", "Ulandi: " + accs.map((a) => "@" + a.username).join(", "));
+      loaders.accounts();
+    } catch (e) { show("cookieMsg", "error", e.message); }
+  }));
+
   // ---------- agent ----------
   loaders.agent = async () => {
     try { await Promise.all([loadAccounts(), loadIntegrations()]); }

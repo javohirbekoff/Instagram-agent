@@ -289,6 +289,20 @@
           </div>
           <div id="accMsg"></div>
         </div>
+        <div class="box">
+          <div class="box-head"><h2>Cookies orqali ulash (norasmiy)</h2></div>
+          <p class="muted"><strong>Diqqat:</strong> bu usul Meta API emas — agent Instagram'ga sizning brauzer sessiyangiz (cookies) bilan kiradi. Instagram buni qoidabuzarlik deb hisoblashi mumkin: akkaunt xavfsizlik tekshiruviga tushishi, vaqtincha cheklanishi yoki bloklanishi mumkin. Statistika (qamrov, ko'rishlar) bu usulda mavjud emas. Cookies parolingiz bilan teng — uni hech kimga yubormang.</p>
+          <p class="muted">Kompyuterda instagram.com'ga kiring → "Cookie-Editor" kengaytmasi → <em>Export → JSON</em> → faylni saqlang va shu yerga yuklang (yoki matnni qo'ying). Cookies shifrlanib saqlanadi va qayta ko'rsatilmaydi.</p>
+          <div class="inline-form">
+            <label class="sr" for="cookieFile">Cookies fayli</label>
+            <input id="cookieFile" type="file" accept=".json,.txt,application/json,text/plain">
+          </div>
+          <label class="sr" for="cookieText">Cookies matni</label>
+          <textarea id="cookieText" rows="3" autocomplete="off" spellcheck="false" placeholder="yoki cookies matnini shu yerga qo'ying"></textarea>
+          <label class="check"><input id="cookieRisk" type="checkbox"> Xavfni tushundim: akkaunt bloklanishi mumkinligini qabul qilaman</label>
+          <div class="inline-form"><button id="cookieBtn" class="btn" type="button">Cookies bilan ulash</button></div>
+          <div id="cookieMsg"></div>
+        </div>
       </section>
 
       <!-- KEYS -->
