@@ -73,9 +73,9 @@
 
   // ---------- theme ----------
   const savedTheme = (() => { try { return localStorage.getItem("theme"); } catch (_) { return null; } })();
-  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+  document.documentElement.dataset.theme = savedTheme || "dark";
   $("themeBtn").addEventListener("click", () => {
-    const cur = document.documentElement.dataset.theme || "light";
+    const cur = document.documentElement.dataset.theme || "dark";
     const next = cur === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem("theme", next); } catch (_) { /* storage unavailable */ }
@@ -98,6 +98,7 @@
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("hidden", s.id !== "view-" + name));
     $("pageTitle").textContent = VIEWS[name][0];
     $("pageSub").textContent = VIEWS[name][1];
+    $("pageH1").textContent = VIEWS[name][0];
     history.replaceState(null, "", location.pathname + "?view=" + name);
     (loaders[name] || (() => {}))();
   }
@@ -1363,6 +1364,7 @@
     }
     $("app").classList.remove("hidden");
     $("whoName").textContent = state.me.name || state.me.email;
+    $("whoAv").textContent = (state.me.name || state.me.email || "?").trim().charAt(0).toUpperCase();
     $("whoRole").textContent = state.me.role;
     if (!isAdmin()) document.querySelectorAll("[data-admin]").forEach((b) => b.classList.add("hidden"));
     if (err) toast("error", errText);
