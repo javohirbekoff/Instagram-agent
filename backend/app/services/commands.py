@@ -330,6 +330,20 @@ async def history(redis: Any) -> list[dict[str, Any]]:
     return out
 
 
+async def clear_history(redis: Any) -> int:
+    """Forget the list of past commands (running commands finish normally)."""
+    ids = await redis.lrange("command:history", 0, -1)
+    done = 0
+    for jid in ids:
+        jid = jid.decode() if isinstance(jid, bytes) else str(jid)
+        job = await get_job(redis, jid)
+        if job and job.get("status") == "running":
+            continue
+        done += int(await redis.delete(_key(jid)))
+    await redis.delete("command:history")
+    return done
+
+
 async def upcoming_plan(db: AsyncSession, limit: int = 60) -> list[dict[str, Any]]:
     rows = (await db.execute(
         select(ContentItem).where(ContentItem.subtype == "plan",

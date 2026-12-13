@@ -849,6 +849,17 @@
           el("span", { class: "muted", text: ` · ${h.status === "done" ? "bajarildi" : h.status === "failed" ? "xato" : "ishlanmoqda"}${h.finished_at ? " · " + fmtDate(h.finished_at) : ""}` }))))));
     } catch (e) { show("cmdOut", "error", e.message); }
   }));
+  $("cmdClearBtn").addEventListener("click", async (ev) => {
+    if (!confirm("Agent tarixi tozalansinmi? Oldingi buyruqlar va faollik lentasi o'chiriladi. Postlar, reja, sozlamalar va statistika o'chmaydi.")) return;
+    await busy(ev.target, "…", async () => {
+      try {
+        await api("/api/v1/agent/commands", { method: "DELETE" });
+        if (isAdmin()) await api("/api/v1/activity", { method: "DELETE" });
+        show("cmdOut", "success", "Tarix tozalandi.");
+        loaders.overview();
+      } catch (e) { show("cmdOut", "error", e.message); }
+    });
+  });
   async function openJob(id) {
     try {
       const job = await api(`/api/v1/agent/command/${encodeURIComponent(id)}`);
