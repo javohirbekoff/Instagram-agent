@@ -16,7 +16,9 @@ from app.integrations.instagram_session import (
     SessionGraph,
     login_with_cookies,
     map_error,
+    parse_account_insights,
     parse_cookies,
+    parse_media_insights,
 )
 from app.integrations.meta.graph import MetaError, MetaPermissionError, MetaTokenInvalid
 
@@ -181,8 +183,14 @@ async def test_session_graph_publish_comments_and_dms() -> None:
     assert msg["from"] == {"id": "55", "username": "mijoz"} and msg["message"] == "Salom"
     assert await g.send_message("me", "55", "Assalomu alaykum") == "m3"
     assert ("dm", [55], "Assalomu alaykum") in fake.calls
-    with pytest.raises(MetaPermissionError):
-        await g.account_insights("1", since=0, until=1)
+    # personal account: no Instagram insights, numbers come from the posts themselves
+    since = int(datetime(2026, 12, 6, tzinfo=UTC).timestamp())
+    until = int(datetime(2026, 12, 13, tzinfo=UTC).timestamp())
+    ins = await g.account_insights("1", since=since, until=until)
+    assert ins == {"posts": 1.0, "likes": 5.0, "comments": 2.0, "total_interactions": 7.0}
+    series = await g.reach_series("1", since=since, until=until)
+    assert g.series_metric == "interactions" and len(series) == 8
+    assert ("2026-12-12", 7.0) in series and not g.insights_available
     assert await g.media_counts("111_1") == {"like_count": 5.0, "comments_count": 2.0}
 
 
@@ -212,3 +220,62 @@ def test_comment_items_and_dm_items_accept_session_shapes() -> None:
          "from": {"id": "55", "username": "mijoz"}, "message": "Salom"}]}}]
     dms = dm_items(convs, ig_user_id="1234567890", username="xasan_shop", now=now)
     assert dms[0].author_id == "55"
+
+
+def test_parse_media_insights_reads_known_fields() -> None:
+    payload = {"like_count": 10, "comment_count": 3, "save_count": 2,
+               "inline_insights_node": {"state": "AVAILABLE", "metrics": {
+                   "reach_count": {"value": 400}, "impression_count": 520,
+                   "owner_profile_views_count": {"value": 12},
+                   "share_count": {"post": {"value": 3}, "tray": {"value": 1}},
+                   "unknown_thing": 99}}}
+    assert parse_media_insights(payload) == {
+        "likes": 10.0, "comments": 3.0, "saved": 2.0, "reach": 400.0, "views": 520.0,
+        "profile_views": 12.0, "shares": 4.0}
+
+
+def test_parse_account_insights_totals_and_series() -> None:
+    payload = {"account_insights_unit": {
+        "reach_metric_count": 1500, "impressions_metric_count": 4000,
+        "profile_visits_metric_count": 80, "website_visits_metric_count": 4,
+        "reach_metric_graph": {"data_points": [{"label": "2026-12-11", "value": 600},
+                                               {"label": "2026-12-12", "value": 900}]}},
+        "followers_unit": {"followers_count": 98}}
+    totals, series = parse_account_insights(payload)
+    assert totals == {"reach": 1500.0, "views": 4000.0, "profile_views": 80.0,
+                      "website_clicks": 4.0}
+    assert series == [("2026-12-11", 600.0), ("2026-12-12", 900.0)]
+    assert parse_account_insights({"x": 1}) == ({}, [])
+
+
+async def test_session_insights_for_professional_account() -> None:
+    class Pro(FakeClient):
+        def insights_media(self, pk: str) -> dict:
+            return {"inline_insights_node": {"metrics": {
+                "reach_count": {"value": 300}, "owner_profile_views_count": 9,
+                "share_count": 2, "save_count": 1}}}
+
+        def insights_account(self) -> dict:
+            raise type("UserError", (Exception,), {})("Account is not business account")
+
+    g = SessionGraph({"settings": {}}, client_factory=Pro)
+    since = int(datetime(2026, 12, 6, tzinfo=UTC).timestamp())
+    until = int(datetime(2026, 12, 13, tzinfo=UTC).timestamp())
+    ins = await g.account_insights("1", since=since, until=until)
+    assert ins["reach"] == 300.0 and ins["profile_views"] == 9.0
+    assert ins["total_interactions"] == 10.0  # 5 likes + 2 comments + 1 save + 2 shares
+    assert await g.reach_series("1", since=since, until=until) == [("2026-12-12", 300.0)]
+    assert g.series_metric == "reach" and g.insights_available
+    m = await g.media_insights("111_1", ["reach", "views", "likes", "comments", "shares"])
+    assert m["reach"] == 300.0 and m["views"] == 40.0 and m["shares"] == 2.0
+
+
+async def test_session_insights_stop_after_login_loss() -> None:
+    class Lost(FakeClient):
+        def insights_media(self, pk: str) -> dict:
+            raise type("LoginRequired", (Exception,), {})("login_required")
+
+    g = SessionGraph({"settings": {}}, client_factory=Lost)
+    with pytest.raises(MetaTokenInvalid):
+        await g.account_insights("1", since=0, until=int(datetime(2026, 12, 13,
+                                                                     tzinfo=UTC).timestamp()))

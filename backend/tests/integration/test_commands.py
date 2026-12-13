@@ -151,7 +151,14 @@ async def test_report_uses_real_numbers(app_client, migrated_db, monkeypatch) ->
 
     monkeypatch.setattr(MetaGraph, "account_info", info)
     monkeypatch.setattr(MetaGraph, "account_insights", acc_insights)
+    async def recent(self, ig, limit=12):  # type: ignore[no-untyped-def]
+        return [{"id": "m1", "caption": "Salom", "media_type": "IMAGE",
+                 "media_product_type": "FEED", "timestamp": "2099-01-01T08:00:00+0000",
+                 "permalink": "https://www.instagram.com/p/A/", "like_count": 100,
+                 "comments_count": 23}]
+
     monkeypatch.setattr(MetaGraph, "reach_series", series)
+    monkeypatch.setattr(MetaGraph, "recent_media", recent)
     llm = CommandLLM({"summary": "Statistika", "report_days": 7})
     res = await _run(migrated_db, llm, "statistikani ber")
     assert res["report"]["stats"]["account"]["followers_count"] == 1234
@@ -160,6 +167,8 @@ async def test_report_uses_real_numbers(app_client, migrated_db, monkeypatch) ->
 
     ov = (await client.get("/api/v1/analytics/overview?days=7")).json()
     assert ov["account"]["followers_count"] == 1234 and ov["reach_series"][0][1] == 700.0
+    assert ov["media"][0]["likes"] == 100 and ov["media"][0]["engagement_rate"] == 9.97
+    assert ov["series_metric"] == "reach" and not ov["errors"]
 
 
 async def test_background_job_reports_failure_cleanly(app_client, migrated_db,  # type: ignore[no-untyped-def]

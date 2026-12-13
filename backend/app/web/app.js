@@ -865,6 +865,10 @@
     ["profile_views", "Profil tashriflari", "Profilingizni ochganlar"],
     ["accounts_engaged", "Faol auditoriya", "Like, izoh, saqlash qilganlar"],
     ["total_interactions", "Reaksiyalar", "Like + izoh + saqlash + ulashish"],
+    ["likes", "Like", "Shu davrdagi postlarga bosilgan like"],
+    ["comments", "Izohlar", "Shu davrdagi postlarga yozilgan izohlar"],
+    ["engagement_rate", "Engagement (ER)", "Bitta postga o'rtacha reaksiya ÷ obunachilar"],
+    ["posts", "Postlar", "Shu davrda joylangan postlar"],
     ["follows", "Obunachilar", "Hozirgi obunachilar soni"],
   ];
   async function loadAnalytics() {
@@ -880,18 +884,36 @@
     $("anSub").textContent = acc.username ? `@${acc.username} · oxirgi ${ov.days} kun` : `oxirgi ${ov.days} kun`;
     k.replaceChildren(...KPI_DEF.map(([key, l, h]) => {
       const v = key === "follows" ? acc.followers_count : ins[key];
-      return el("div", { class: "an-kpi", title: h }, el("div", { class: "l", text: l }), el("div", { class: "v", text: typeof v === "number" ? fmtNum(Math.round(v)) : "—" }), el("div", { class: "h", text: h }));
+      const txt = typeof v !== "number" ? "—" : key === "engagement_rate" ? `${v}%` : fmtNum(Math.round(v));
+      return el("div", { class: "an-kpi", title: h }, el("div", { class: "l", text: l }), el("div", { class: "v", text: txt }), el("div", { class: "h", text: h }));
     }));
-    renderReach(ov.reach_series || []);
+    const sm = ov.series_metric === "interactions" ? "reaksiya" : "qamrov";
+    $("anReachTitle").textContent = ov.series_metric === "interactions" ? "Kunlik reaksiyalar (like + izoh)" : "Kunlik qamrov";
+    renderReach(ov.reach_series || [], sm);
+    renderMedia(ov.media || []);
     renderFormats((ov.performance && ov.performance.formats) || {});
     renderHours(ov.best_hours || []);
     renderTop(ov.performance || { posts: [] });
     if (ov.errors && ov.errors.length) show("anErr", "info", "Ba'zi ma'lumotlar olinmadi:", el("ul", {}, ...ov.errors.map((x) => el("li", { text: x }))));
+    else if (ov.notes && ov.notes.length) show("anErr", "info", "Eslatma:", el("ul", {}, ...ov.notes.map((x) => el("li", { text: x }))));
   }
-  function renderReach(series) {
+  function renderMedia(rows) {
+    if (!rows.length) { $("anMedia").replaceChildren(); return; }
+    const n = (v) => (v === null || v === undefined ? "—" : fmtNum(Math.round(v)));
+    $("anMedia").replaceChildren(el("div", { class: "an-title pad", text: "Akkauntdagi oxirgi postlar" }), el("table", {},
+      el("thead", {}, el("tr", {}, ...["Sana", "Post", "Like", "Izoh", "Ko'rishlar", "ER", ""].map((t) => el("th", { text: t })))),
+      el("tbody", {}, ...rows.map((p) => el("tr", {},
+        el("td", { class: "nowrap mono", text: p.timestamp ? fmtDate(p.timestamp) : "—" }),
+        el("td", { class: "cap" }, el("span", { class: "fmt", text: ({ FEED: "Post", REELS: "Reels", CAROUSEL: "Karusel" })[p.format] || p.format }), " ", p.caption || ""),
+        el("td", { class: "nowrap mono", text: n(p.likes) }), el("td", { class: "nowrap mono", text: n(p.comments) }),
+        el("td", { class: "nowrap mono", text: n(p.views) }),
+        el("td", { class: "nowrap mono", text: p.engagement_rate === null || p.engagement_rate === undefined ? "—" : p.engagement_rate + "%" }),
+        el("td", { class: "nowrap" }, p.permalink ? el("a", { href: p.permalink, target: "_blank", rel: "noopener noreferrer", text: "Ochish" }) : null))))));
+  }
+  function renderReach(series, label = "qamrov") {
     const box = $("anReach");
     const pts = series.map(([d, v]) => [d, Number(v) || 0]);
-    if (pts.length < 2) { box.replaceChildren(empty("Ma'lumot yetarli emas", "Instagram kunlik qamrovni bermadi yoki akkaunt yangi.")); return; }
+    if (pts.length < 2) { box.replaceChildren(empty("Ma'lumot yetarli emas", "Bu davrda post yo'q yoki Instagram kunlik ma'lumot bermadi.")); return; }
     const W = Math.max(box.clientWidth, 300), H = 180, L = 36, B = 20, T = 10, ph = H - B - T;
     const max = Math.max(1, ...pts.map((p) => p[1]));
     const step = (W - L - 6) / (pts.length - 1);
@@ -912,7 +934,7 @@
       const hit = svg("rect", { class: "hit", x: x - step / 2, y: T, width: Math.max(step, 6), height: ph, fill: "transparent" });
       const dot = svg("circle", { class: "dot", cx: x, cy: y, r: 3.5 });
       hit.addEventListener("mouseenter", () => {
-        tip.replaceChildren(el("b", { text: fmtNum(Math.round(v)) }), " qamrov · " + day.toLocaleDateString("uz-UZ", { timeZone: TZ, day: "numeric", month: "long" }));
+        tip.replaceChildren(el("b", { text: fmtNum(Math.round(v)) }), ` ${label} · ` + day.toLocaleDateString("uz-UZ", { timeZone: TZ, day: "numeric", month: "long" }));
         tip.style.left = `${(x / W) * 100}%`; tip.style.top = `${(y / H) * 100}%`; tip.classList.remove("hidden"); dot.classList.add("on");
       });
       hit.addEventListener("mouseleave", () => { tip.classList.add("hidden"); dot.classList.remove("on"); });
