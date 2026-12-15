@@ -654,6 +654,7 @@
     if (st.account) lines.push(`Akkaunt: @${st.account} · joylash vaqti ${st.window} (Toshkent) · sifat chegarasi ${st.min_quality}/100`);
     if (st.next && st.enabled) lines.push(`Keyingi: ${FMT[st.next.format]} — ${fmtDate(st.next.at)}`);
     else if (st.enabled) lines.push("Bugungi reja bajarildi yoki joylash vaqti tugadi — ertaga davom etadi.");
+    if (st.llm_limit) lines.push("Diqqat: " + st.llm_limit.message);
     if (st.paused_until) lines.push(`Qayta urinish: ${fmtDate(st.paused_until)}`);
     if (!st.niche_set) lines.push("Maslahat: pastda akkaunt mavzusini kiriting — aks holda Instagram bio ishlatiladi.");
     if (!st.reels_ready) lines.push("Serverda FFmpeg yo'q — Reels yaratilmaydi.");
@@ -815,6 +816,7 @@
   }
   function renderCmdResult(r) {
     const parts = [el("div", { class: "cmd-sum" }, el("b", { text: "Agent: " }), r.summary)];
+    if (r.done && r.done.length) parts.push(msg("success", "Aniq bajarilgan ishlar:", el("ul", {}, ...r.done.map((d) => el("li", { text: d })))));
     if (r.tasks && r.tasks.length) {
       parts.push(el("div", { class: "an-title", text: `Rejalashtirildi — ${r.tasks.length} ta vazifa` }),
         el("ul", { class: "cmd-tasks" }, ...r.tasks.slice(0, 40).map((t) => el("li", {},
@@ -1024,6 +1026,7 @@
     const on = s.comments_on || s.dms_on;
     const chan = [s.comments_on ? "izohlar" : null, s.dms_on ? "Direct'" : null].filter(Boolean).join(" va ");
     const lines = [on ? `Agent ${chan}ga har 2 daqiqada javob yozadi · soatiga ko'pi bilan ${s.per_hour} ta.` : "Avtomatik javob o'chirilgan — pastdagi sozlamalarda yoqing."];
+    if (s.llm_limit) lines.push("Diqqat: " + s.llm_limit.message);
     if (!s.knowledge_set) lines.push("Maslahat: «Agent biladigan ma'lumotlar»ga narx, manzil, ish vaqtini yozing — shunda agent ko'proq savolga o'zi javob beradi.");
     $("rpState").replaceChildren(
       el("div", { class: "ap-mode " + (on ? "on" : "off") }, el("span", { class: "dot" }), on ? "Ishlayapti" : "O'chirilgan"),

@@ -28,11 +28,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.errors import AppError, ValidationFailed
 from app.core.timeutil import now_utc
-from app.integrations.llm.base import LLMProvider
+from app.integrations.llm.base import LLMLimitError, LLMProvider
 from app.integrations.llm.structured import generate_structured
-from app.models import ActivityLog, ContentItem, DailyPlan, InstagramAccount
-from app.services import analytics
-from app.services.autopilot import FORMAT_UZ, HARD_CAPS, config_from
+from app.models import ActivityLog, ContentItem, DailyPlan, InstagramAccount, ScheduledPost
+from app.services import analytics, llm_limit
+from app.services.autopilot import FORMAT_UZ, HARD_CAPS, config_from, load_state
 from app.services.content_generation import SYSTEM_BASE
 from app.services.runtime_settings import save_values
 
@@ -77,10 +77,13 @@ class ReportText(BaseModel):
         default_factory=list, max_length=8)
 
 
-def parse_prompt(command: str, *, now_local: datetime, cfg_text: str) -> str:
+def parse_prompt(command: str, *, now_local: datetime, cfg_text: str,
+                 state_text: str = "") -> str:
     return (
         f"NOW (Asia/Tashkent): {now_local:%Y-%m-%d %H:%M} ({now_local:%A})\n"
         f"CURRENT AUTOPILOT SETTINGS:\n{cfg_text}\n\n"
+        f"REAL STATE FROM THE DATABASE (the only source of truth about what happened):\n"
+        f"{state_text or '(not available)'}\n\n"
         "You are the Instagram agent's command interpreter. The account owner wrote the command "
         "below (usually in Uzbek). Turn it into actions:\n"
         "- tasks: every piece of content to publish, with exact LOCAL date and time. Formats: "
@@ -96,10 +99,19 @@ def parse_prompt(command: str, *, now_local: datetime, cfg_text: str) -> str:
         "- settings: only if they clearly change niche, audience, language, voice, CTA, banned "
         "topics, daily counts or the publishing window, or turn auto-replies on/off "
         "(replies_comments / replies_dms = 'on'|'off', replies_per_hour = 0-60).\n"
-        "- summary (in Uzbek, simple words): what you understood, a short analysis of the plan "
-        "(is it realistic, balanced, good for the audience), and exactly what will happen.\n"
+        "- summary (in Uzbek, simple words): first one sentence 'Tushundim: ...' restating "
+        "exactly what the owner asked (dates, times, counts, formats, topics). Then a short "
+        "analysis and what will happen. If the owner asks a question (why a post did not go "
+        "out, what is planned, what was published, why something failed), answer it ONLY from "
+        "REAL STATE above, quoting the times and error texts found there; if REAL STATE does "
+        "not contain the answer, say plainly that you do not know.\n"
         "- questions: only if something essential is ambiguous (still plan the rest).\n"
-        "Never invent facts, prices or promotions.\n\n"
+        "STRICT RULES: follow the command literally — the exact number of items, formats, "
+        "dates and times the owner gave; do not add extra tasks, days or formats they did not "
+        "ask for, and do not drop any they asked for. Never claim that something was "
+        "published, scheduled, changed or fixed unless it is in REAL STATE or in your own "
+        "tasks/settings output. Never invent numbers, statistics, facts, prices or "
+        "promotions. Do not promise things the agent cannot do.\n\n"
         f"COMMAND:\n{command}"
     )
 
@@ -112,6 +124,71 @@ def report_prompt(stats: dict[str, Any], days: int, command: str) -> str:
         "formats/topics/hours perform best, and concrete recommendations. Use ONLY these "
         "numbers; if data is missing, say so instead of guessing."
     )
+
+
+async def state_text(db: AsyncSession, settings: Settings, redis: Any, now: datetime) -> str:
+    """Facts the command AI may rely on: account, autopilot state, plan, recent posts."""
+    tz = ZoneInfo(settings.timezone or "Asia/Tashkent")
+
+    def t(dt: datetime | None) -> str:
+        return f"{dt.astimezone(tz):%Y-%m-%d %H:%M}" if dt else "-"
+
+    lines: list[str] = []
+    acc = (await db.execute(select(InstagramAccount).where(
+        InstagramAccount.status != "disconnected").order_by(InstagramAccount.created_at))
+    ).scalars().first()
+    lines.append(f"Instagram: @{acc.username} ({acc.status})" if acc else
+                 "Instagram: no account connected")
+    state = await load_state(db)
+    if state.get("paused_until"):
+        lines.append(f"Autopilot paused until (UTC): {state['paused_until']}")
+    if state.get("last_error"):
+        lines.append(f"Autopilot last error ({state.get('last_error_at')}): {state['last_error']}")
+    limited = await llm_limit.active(redis) if redis is not None else None
+    if limited:
+        lines.append(f"Claude limit: {limited.get('message')}")
+    plan = (await db.execute(select(ContentItem).where(
+        ContentItem.subtype == "plan", ContentItem.status == "pending")
+        .order_by(ContentItem.planned_publish_at).limit(15))).scalars().all()
+    lines.append("Pending plan tasks (local time): " + ("none" if not plan else ""))
+    lines += [f"  - {t(i.planned_publish_at)} {i.format}: {i.topic[:90]}" for i in plan]
+    rows = (await db.execute(
+        select(ContentItem, ScheduledPost)
+        .outerjoin(ScheduledPost, ScheduledPost.content_item_id == ContentItem.id)
+        .where(ContentItem.status != "pending")
+        .order_by(func.coalesce(ContentItem.updated_at, ContentItem.created_at).desc())
+        .limit(12))).all()
+    lines.append("Latest content (newest first): " + ("none" if not rows else ""))
+    for item, sp in rows:
+        err = (item.qc_report or {}).get("error") or \
+            ((sp.last_error or {}).get("message") if sp is not None else None)
+        when = sp.scheduled_at if sp is not None else item.planned_publish_at
+        status = f"{item.status}/{sp.status}" if sp is not None else item.status
+        lines.append(f"  - {t(when)} {item.format} [{status}] {item.topic[:80]}"
+                     + (f" — error: {str(err)[:160]}" if err else ""))
+    return "\n".join(lines)[:6000]
+
+
+def facts_done(result: dict[str, Any], tz: ZoneInfo) -> list[str]:
+    """What the server really did, written by code (not by the AI)."""
+    out: list[str] = []
+    tasks = result.get("tasks") or []
+    if tasks:
+        by_fmt: dict[str, int] = {}
+        for task in tasks:
+            by_fmt[task["format"]] = by_fmt.get(task["format"], 0) + 1
+        what = ", ".join(f"{n} ta {FORMAT_UZ.get(f, f)}" for f, n in by_fmt.items())
+        first = datetime.fromisoformat(tasks[0]["at"]).astimezone(tz)
+        last = datetime.fromisoformat(tasks[-1]["at"]).astimezone(tz)
+        out.append(f"Rejaga qo'shildi: {what} ({first:%d.%m %H:%M}"
+                   + (f" — {last:%d.%m %H:%M}" if len(tasks) > 1 else "") + ")")
+    if result.get("settings"):
+        out.append("Sozlamalar o'zgardi: " + ", ".join(result["settings"]))
+    if result.get("report"):
+        out.append(f"Statistika tahlili tayyorlandi (oxirgi {result['report']['days']} kun)")
+    if not out:
+        out.append("Hech narsa o'zgarmadi: yangi vazifa yoki sozlama qo'shilmadi")
+    return out
 
 
 def _cfg_text(settings: Settings) -> str:
@@ -212,10 +289,18 @@ async def run_command(db: AsyncSession, settings: Settings, llm: LLMProvider, co
         raise ValidationFailed("Buyruq 3–8000 belgi bo'lishi kerak")
     now = now or now_utc()
     tz = settings.timezone or "Asia/Tashkent"
+    try:
+        facts = await state_text(db, settings, redis, now)
+    except Exception:  # the command must still work without the extra context
+        log.exception("command state context failed")
+        await db.rollback()
+        facts = ""
     parsed = (await generate_structured(
-        llm, schema=CommandParse, system="You plan Instagram work precisely. " + SYSTEM_BASE,
+        llm, schema=CommandParse,
+        system="You execute the owner's Instagram commands precisely and literally. "
+               + SYSTEM_BASE,
         user=parse_prompt(command, now_local=now.astimezone(ZoneInfo(tz)),
-                          cfg_text=_cfg_text(settings)),
+                          cfg_text=_cfg_text(settings), state_text=facts),
         max_tokens=16000, max_retries=settings.ai_max_retries)).value
     result: dict[str, Any] = {"summary": parsed.summary, "questions": parsed.questions,
                               "tasks": [], "notes": [], "report": None, "settings": []}
@@ -256,6 +341,7 @@ async def run_command(db: AsyncSession, settings: Settings, llm: LLMProvider, co
                             "analysis": report.analysis,
                             "recommendations": report.recommendations}
 
+    result["done"] = facts_done(result, ZoneInfo(tz))
     db.add(ActivityLog(
         actor_type="agent", actor_id=str(user_id) if user_id else None, action="command_done",
         entity_type="daily_plan", entity_id=result.get("plan_id"), level="info",
@@ -297,6 +383,9 @@ async def start_job(redis: Any, command: str, user_id: uuid.UUID, *, maker: Any 
                     model = get_llm(settings)
                 result = await run_command(db, settings, model, command, user_id, redis=redis)
             payload = {"status": "done", "result": result}
+        except LLMLimitError as exc:
+            await llm_limit.note(redis, exc)
+            payload = {"status": "failed", "error": exc.message}
         except AppError as exc:
             payload = {"status": "failed", "error": exc.message}
         except Exception as exc:  # keep the reason visible, never crash the server

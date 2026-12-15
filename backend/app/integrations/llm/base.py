@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from app.core.errors import AppError
@@ -30,6 +31,17 @@ class LLMProvider(Protocol):
 
 class LLMError(AppError):
     code, status_code, retryable = "LLM_ERROR", 502, False
+
+
+class LLMLimitError(LLMError):
+    """The Claude subscription's usage limit is used up. Retrying before ``resets_at`` only
+    wastes time, so callers pause until then."""
+
+    code = "LLM_LIMIT"
+
+    def __init__(self, message: str = "", *, resets_at: datetime | None = None) -> None:
+        super().__init__(message)
+        self.resets_at = resets_at
 
 
 class LLMRetryableError(LLMError):

@@ -35,10 +35,11 @@ from app.core.locks import LockNotAcquired, redis_lock
 from app.core.redis import get_redis
 from app.core.timeutil import now_utc
 from app.db.session import get_async_sessionmaker
-from app.integrations.llm.base import LLMProvider
+from app.integrations.llm.base import LLMLimitError, LLMProvider
 from app.integrations.llm.structured import generate_structured
 from app.integrations.meta.graph import MetaError, MetaGraph, MetaPermissionError
 from app.models import ActivityLog, EngagementReply, InstagramAccount
+from app.services import llm_limit
 from app.services.autopilot import config_from
 from app.services.runtime_settings import KNOWLEDGE_MAX, effective_settings
 
@@ -308,6 +309,9 @@ async def _cycle(db: AsyncSession, settings: Settings, redis: Any, llm: LLMProvi
     if not channels:
         stats.reason = "disabled"
         return
+    if await llm_limit.active(redis):
+        stats.reason = "llm_limit"  # Claude's limit is used up; answer after the reset
+        return
     per_hour = min(max(int(settings.replies_per_hour), 0), 60)
     if per_hour == 0:
         stats.reason = "limit_zero"
@@ -383,6 +387,11 @@ async def _cycle(db: AsyncSession, settings: Settings, redis: Any, llm: LLMProvi
                 system="You are a friendly, careful community manager. Never invent facts.",
                 user=reply_prompt(fresh, settings, account.username), max_tokens=6000,
                 max_retries=settings.ai_max_retries)).value
+        except LLMLimitError as exc:
+            await llm_limit.note(redis, exc, now)
+            stats.reason = "llm_limit"
+            stats.problems.append(exc.message)
+            return
         except AppError as exc:
             stats.problems.append(f"AI javob yozmadi: {exc.message}")
             continue
@@ -504,6 +513,7 @@ async def summary(db: AsyncSession, settings: Settings, redis: Any) -> dict[str,
         "per_hour": int(settings.replies_per_hour),
         "knowledge_set": bool((settings.replies_knowledge or "").strip()),
         "problems": problems,
+        "llm_limit": await llm_limit.active(redis),
         "today": {"comments": await count(day, "replied", "needs_owner", kind="comment"),
                   "dms": await count(day, "replied", "needs_owner", kind="dm"),
                   "needs_owner": await count(day, "needs_owner"),

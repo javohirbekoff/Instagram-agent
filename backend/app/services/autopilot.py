@@ -46,7 +46,7 @@ from app.core.locks import LockNotAcquired, redis_lock
 from app.core.redis import get_redis
 from app.core.timeutil import now_utc
 from app.db.session import get_async_sessionmaker
-from app.integrations.llm.base import LLMProvider
+from app.integrations.llm.base import LLMLimitError, LLMProvider
 from app.integrations.llm.structured import generate_structured
 from app.models import (
     ActivityLog,
@@ -58,6 +58,7 @@ from app.models import (
     SystemSetting,
 )
 from app.services import analytics
+from app.services import llm_limit
 from app.services import media_render as mr
 from app.services.content_generation import (
     SYSTEM_BASE,
@@ -751,6 +752,7 @@ async def _plan_task(db: AsyncSession, settings: Settings, cfg: AutopilotConfig,
     fixed = IdeaOut(topic=item.topic[:300], angle=(item.goal or item.topic)[:500],
                     goal="engagement", label=FORMAT_LABEL_DEFAULT[item.format])
     when = max(item.planned_publish_at, now + timedelta(minutes=3))
+    item_id = item.id  # after a rollback the ORM object is expired and must not be touched
     try:
         cand = await make_candidate(
             llm, settings, cfg, niche=niche, fmt=item.format,  # type: ignore[arg-type]
@@ -760,11 +762,19 @@ async def _plan_task(db: AsyncSession, settings: Settings, cfg: AutopilotConfig,
         if item.status != "pending":  # cancelled by the owner while the AI was writing
             return "none"
         await queue_candidate(db, settings, account, cand, when, storage=storage, item=item)
+    except LLMLimitError as exc:
+        # not the task's fault: keep it pending (no attempt counted) and wait for the reset
+        await db.rollback()
+        until = await llm_limit.note(redis, exc, now)
+        await record_failure(db, exc.message, code=exc.code, pause=until - now)
+        return "stop"
     except Exception as exc:
         if not isinstance(exc, AppError):
             log.exception("plan task crashed")
         await db.rollback()
-        item = await db.get(ContentItem, item.id)  # type: ignore[assignment]
+        item = await db.get(ContentItem, item_id)  # type: ignore[assignment]
+        if item is None:
+            return "stop"
         attempts = int((item.qc_report or {}).get("attempts", 0)) + 1
         item.qc_report = {**(item.qc_report or {}), "attempts": attempts,
                           "error": getattr(exc, "message", type(exc).__name__)[:300]}
@@ -800,7 +810,8 @@ async def run_cycle(base: Settings | None = None, *, maker: Any = None, redis: A
                         log.exception("insights collection failed")
                         await db.rollback()
                 cfg = config_from(settings)
-                if await redis.set("autopilot:learn", "1", nx=True, ex=3600):
+                if not await llm_limit.active(redis) and \
+                        await redis.set("autopilot:learn", "1", nx=True, ex=3600):
                     await _learn(db, settings, cfg, redis, llm)
                 await _cycle(db, settings, cfg, redis, llm, force, storage, result)
     except LockNotAcquired:
@@ -836,6 +847,9 @@ async def _learn(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
                        + (", profil strategiyasi yangilandi" if res["strategies"] else ""))
     except ProviderNotConnected:
         await redis.delete("autopilot:learn")
+    except LLMLimitError as exc:
+        await db.rollback()
+        await llm_limit.note(redis, exc)
     except Exception:
         log.exception("learning step failed")
         await db.rollback()
@@ -859,6 +873,14 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
     if not accounts:
         result.skipped = "no_account"
         return
+    limited = await llm_limit.active(redis)
+    if limited:
+        result.skipped = "llm_limit"  # Claude's limit is used up: wait for the reset quietly
+        return
+    paused = _dt(state.get("paused_until"))
+    if paused and paused > now and not force:
+        result.skipped = "paused"  # after a failure: no retry storm, owner's tasks included
+        return
     # 1) tasks the owner ordered (commands / plans) run even when the autopilot is off
     for account in accounts:
         status = await _plan_task(db, settings, cfg, account, redis, llm, now, storage)
@@ -869,10 +891,6 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
             return
     if not cfg.enabled:
         result.skipped = "disabled"
-        return
-    paused = _dt(state.get("paused_until"))
-    if paused and paused > now and not force:
-        result.skipped = "paused"
         return
     if cfg.caps["reel"] and mr.ffmpeg_path() is None:
         # no FFmpeg on this server: plan without Reels so posts and Stories still go out
@@ -926,6 +944,11 @@ async def _cycle(db: AsyncSession, settings: Settings, cfg: AutopilotConfig, red
                 recent=await recent_topics(db, account.id), perf=perf,
                 today=now.astimezone(ZoneInfo(cfg.tz)).date())
             await queue_candidate(db, settings, account, cand, slot.when, storage=storage)
+        except LLMLimitError as exc:
+            await db.rollback()
+            until = await llm_limit.note(redis, exc, now)
+            await record_failure(db, exc.message, code=exc.code, pause=until - now)
+            return
         except AppError as exc:
             await db.rollback()
             await record_failure(db, f"{FORMAT_UZ[slot.format]} yaratilmadi — {exc.message}",
@@ -999,6 +1022,7 @@ async def status(db: AsyncSession, settings: Settings, redis: Any = None) -> dic
         "today": {f: {"done": today.get(f, 0), "cap": cfg.caps[f]} for f in FORMATS},
         "window": f"{cfg.window_start:%H:%M}-{cfg.window_end:%H:%M}",
         "min_quality": cfg.min_quality, "next": nxt,
+        "llm_limit": await llm_limit.active(redis) if redis is not None else None,
         "paused_until": _iso(paused) if paused and paused > now else None,
         "failures": int(state.get("failures", 0)), "publish_failures_24h": pf,
         "last_error": state.get("last_error"), "last_error_at": state.get("last_error_at"),
