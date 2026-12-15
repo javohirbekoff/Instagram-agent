@@ -2,7 +2,7 @@ import pytest
 
 pytest.importorskip("pydantic_settings")
 
-from app.core.config import Settings, normalize_database_url  # noqa: E402
+from app.core.config import Settings, normalize_database_url, parse_email_list  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -52,3 +52,16 @@ def test_builtin_storage_needs_public_https() -> None:
     assert not builtin_storage_usable(Settings(app_base_url="https://localhost:8000"))
     assert not builtin_storage_usable(Settings(app_base_url="http://agent.example.com"))
     assert builtin_storage_usable(Settings(app_base_url="https://xasan.up.railway.app"))
+
+
+def test_admin_email_list() -> None:
+    s = Settings(google_admin_email="A@x.com, b@Y.com;a@x.com", google_admin_emails="c@z.com")
+    assert s.google_admin_email == "a@x.com,b@y.com"
+    assert s.admin_emails == {"a@x.com", "b@y.com", "c@z.com"}
+
+
+def test_admin_email_list_rejects_typos() -> None:
+    with pytest.raises(ValueError):
+        Settings(google_admin_email="a@x.com, oops")
+    assert parse_email_list("") == []
+    assert parse_email_list(" a@b.co \n c@d.uz ") == ["a@b.co", "c@d.uz"]

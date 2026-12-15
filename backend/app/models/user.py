@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Numeric, String, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -15,16 +15,8 @@ USER_ROLES = ("super_admin", "admin", "editor", "viewer")
 
 class User(UUIDPk, Timestamps, Base):
     __tablename__ = "users"
-    __table_args__ = (
-        enum_check("role", USER_ROLES),
-        # Only ONE super admin can ever exist.
-        Index(
-            "uq_users_single_super_admin",
-            "role",
-            unique=True,
-            postgresql_where=text("role = 'super_admin'"),
-        ),
-    )
+    # Several Super Admins may exist (GOOGLE_ADMIN_EMAIL can list more than one account).
+    __table_args__ = (enum_check("role", USER_ROLES),)
 
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)

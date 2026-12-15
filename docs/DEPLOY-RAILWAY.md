@@ -41,7 +41,7 @@ REDIS_URL=${{Redis.REDIS_URL}}
 TOKEN_ENCRYPTION_KEYS=<2-qadamdagi qiymat>
 GOOGLE_CLIENT_ID=<...>
 GOOGLE_CLIENT_SECRET=<...>
-GOOGLE_ADMIN_EMAIL=<sizning gmail>
+GOOGLE_ADMIN_EMAIL=<sizning gmail>   # bir nechta bo'lsa vergul bilan: a@gmail.com,b@gmail.com
 ```
 5. Deploy tugagach `https://<domeningiz>/ready` → `"status": "ok"`.
 
@@ -62,7 +62,7 @@ Instagram rasmni ommaviy HTTPS manzildan o'zi yuklab oladi, shuning uchun ommavi
 
 ## Muammo bo'lsa
 - `/ready` → `migrations: pending` → Pre-deploy Command to'g'ri yozilganini tekshiring.
-- Login'dan keyin `access_denied` → `GOOGLE_ADMIN_EMAIL` aynan siz kirgan Gmail'mi?
+- Login'dan keyin `access_denied` → `GOOGLE_ADMIN_EMAIL` aynan siz kirgan Gmail'mi? Yangi akkauntni qo'shish: `docs/AKKAUNT-ALMASHTIRISH.md`.
 - Railway → servis → **Deployments → View logs** dagi xatoni menga yuboring (kalitlarni yashirib).
 
 
@@ -71,3 +71,12 @@ Instagram rasmni ommaviy HTTPS manzildan o'zi yuklab oladi, shuning uchun ommavi
 - Railway'da servis **doim yoniq** bo'lishi kerak: Settings → **Serverless (App Sleeping) o'chiq**. Servis uxlasa, rejadagi postlar o'z vaqtida chiqmaydi (uyg'ongach chiqadi).
 - Bir nechta replika bo'lsa ham post ikki marta joylanmaydi (Redis lock + `FOR UPDATE SKIP LOCKED`).
 - To'xtatish: `SCHEDULER_ENABLED=false`.
+
+
+## Claude obunasi (Pro/Max) bilan ishlash — ixtiyoriy
+Agent Claude API kaliti o'rniga obunangiz hisobidan ishlashi mumkin (`claude -p`, Anthropic yordam markazi, 2026-10-07 yangilanishi).
+1. Kompyuteringizda terminalda: `claude setup-token` → chiqqan uzoq muddatli tokenni nusxalang (chatga yubormang).
+2. Railway → servis → Variables: `INSTALL_CLAUDE_CODE=1` (build paytida Claude Code o'rnatiladi), `CLAUDE_CODE_ENABLED=on`.
+3. Tokenni saytdagi **API kalitlar → Claude Code token** maydoniga kiriting (shifrlanadi) yoki Railway'da `CLAUDE_CODE_OAUTH_TOKEN` sifatida.
+4. Saytda **"Claude Code ulanishini tekshirish"** tugmasini bosing.
+Eslatma: obuna limiti claude.ai'dagi chatlaringiz bilan umumiy. Railway'da o'rnatish yo'li hali sinalmagan.

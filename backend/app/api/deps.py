@@ -80,13 +80,19 @@ SessionDep = Annotated[SessionData, Depends(current_session)]
 
 
 async def current_user(
-    request: Request, session: SessionDep, db: DbDep, store: SessionStoreDep
+    request: Request, session: SessionDep, db: DbDep, store: SessionStoreDep,
+    settings: SettingsDep,
 ) -> User:
     import uuid
 
     user = await db.get(User, uuid.UUID(session.user_id))
-    if user is None or not user.is_active or user.role != session.role:
-        # Role change / deactivation invalidates the session immediately.
+    removed_admin = False
+    if user is not None and user.role == "super_admin":
+        from app.services.runtime_settings import effective_settings
+
+        removed_admin = user.email not in (await effective_settings(db, settings)).admin_emails
+    if user is None or not user.is_active or user.role != session.role or removed_admin:
+        # Role change / deactivation / removal from the admin list ends the session at once.
         sid = request.cookies.get(SESSION_COOKIE)
         if sid:
             await store.delete(sid)

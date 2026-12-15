@@ -99,3 +99,33 @@ Yangi Meta ilovalar Instagram Login'ni sozlay olmaydi → Instagram ulanishi **U
 - Foydalanuvchi talabi: R2 o'rniga oddiyroq yo'l. `media_blobs` jadvali (migratsiya `0002`), `DbStorage`, ochiq `GET /media/{key}`. R2/S3 kalitlari kiritilsa — R2, bo'lmasa — ichki saqlash (`get_storage`).
 - Ichki saqlash faqat ochiq https `APP_BASE_URL` da ishlaydi (Railway). Localhost'da aniq xato beradi: Instagram localhost'dan rasm ololmaydi.
 - Testlar yozildi (`test_builtin_storage_serves_media_and_refuses_localhost`, `test_builtin_storage_needs_public_https`), jadvallar soni testi 30 ga yangilandi. Bu muhitda ishga tushirilmadi.
+
+## 2026-12-09 (5) — Bosh sahifa boyitildi
+- `GET /api/v1/activity` — agent faoliyati lentasi (`activity_logs` dan, haqiqiy yozuvlar). `/content/preview` endi `draft_generated` yozuvini qoldiradi.
+- Boshqaruv: sozlash holati (Google / AI / Instagram / rasm saqlash, n/4), akkaunt banneri (Instagram API'dan obunachi va post soni), 4 ko'rsatkich (30 kunda joylangan, rejada, keyingi postgacha qolgan vaqt, xatolar), SVG grafik (14/30 kun, hover tooltip), "Navbatda" ro'yxati, jonli faoliyat lentasi (60 s da yangilanadi).
+- Ctrl/Cmd+K buyruqlar paneli; Agent sahifasida tayyor shablonlar.
+- Tekshirildi: `node --check`, `py_compile`, Playwright skrinshotlari (light/dark, palette, test javoblari bilan). Python testlari bu muhitda ishga tushirilmadi.
+
+## 2026-12-09 (6) — Claude obunasi (Pro/Max) provayderi
+- `app/integrations/llm/claude_code.py`: `claude -p --output-format json --max-turns 1 --tools "" --no-session-persistence --strict-mcp-config --system-prompt-file …`, prompt stdin orqali, bo'sh vaqtinchalik papkada, `ANTHROPIC_API_KEY` bola jarayondan olib tashlanadi (obuna o'rniga API'dan pul yechilmasligi uchun), `--bare` ishlatilmaydi (u obuna loginini o'qimaydi). `subprocess.run` + `asyncio.to_thread` (Windows SelectorEventLoop asyncio subprocess'ni qo'llamaydi).
+- Sozlamalar: `CLAUDE_CODE_ENABLED` (off/on), `CLAUDE_CODE_PATH`, `CLAUDE_CODE_MODEL`, `CLAUDE_CODE_OAUTH_TOKEN` (shifrlangan, server uchun). `LLM_PROVIDER=auto` da yoqilgan bo'lsa birinchi tanlanadi.
+- `POST /api/v1/settings/claude-code/check` — `claude auth status` (o'rnatilganmi, kirilganmi, obuna yoki API kaliti). Kalitlar sahifasida tugma.
+- Dockerfile: `INSTALL_CLAUDE_CODE=1` build argumenti (Railway) — sinalmagan.
+- Testlar: `tests/unit/test_claude_code.py` (soxta CLI bilan; bu muhitda async bo'lmaganlari va adhoc async tekshiruv o'tdi). Haqiqiy Claude Code bilan sinalmagan. Manba: support.claude.com/en/articles/15036540, code.claude.com/docs/en/cli-reference, /headless.
+
+## 2026-12-10 — Istalgan Google akkaunt bilan kirish + ishonchlilik
+- Bir nechta Super Admin: `GOOGLE_ADMIN_EMAIL` vergul bilan ro'yxat; saytda **API kalitlar → Kirish** (`google_admin_emails`) orqali qo'shimcha akkauntlar. Hammasi bitta umumiy workspace'ni ko'radi.
+- Ro'yxatdan o'chirilgan admin: sessiyasi darhol tugaydi, kirish rad etiladi (`removed_from_admins`). O'z akkauntini o'chirib qo'yish taqiqlangan (lock-out himoyasi). Env'dagi admin har doim kira oladi.
+- Migratsiya `0003`: `uq_users_single_super_admin` indeksi olib tashlandi (`alembic upgrade head` kerak).
+- Kirish xatolari sababi bilan: `/?error=access_denied&reason=...&email=...`, sahifada tushunarli matn. "Akkauntni almashtirish" tugmasi (chiqish + Google akkaunt tanlash).
+- Tuzatilgan xato: kalitlarni saqlashda rollback'dan keyin `actor.email` o'qilishi `MissingGreenlet` (500) berardi.
+- Claude Code: `--tools=` (Windows `claude.cmd` bo'sh argumentni buzardi), alohida `CLAUDE_CODE_TIMEOUT_SECONDS` (300 s), timeout endi 3 marta qayta urinilmaydi.
+- Testlar: 118 ta (haqiqiy PostgreSQL 16 bilan) — hammasi o'tdi. Yangi: `tests/integration/test_account_switch.py`, migratsiya 0003 testi, email ro'yxati va Claude timeout testlari.
+- Yo'riqnoma: `docs/AKKAUNT-ALMASHTIRISH.md`.
+
+## 2026-12-11 — Instagram token ulash tuzatildi
+- "Cannot parse access token" asl xatoni yashirardi: facebook host bo'sh ro'yxat qaytarsa, instagram host sinab ko'rilib uning xatosi ko'rsatilardi.
+- Endi: tokendagi bo'sh joy/yangi qatorlar olib tashlanadi; IG... tokenlar faqat graph.instagram.com, qolganlari avval graph.facebook.com.
+- Facebook token yaroqli, lekin IG biriktirilmagan bo'lsa — aniq o'zbekcha ko'rsatma chiqadi.
+- discover_accounts: me/assigned_instagram_accounts bo'sh bo'lsa, me/accounts → instagram_business_account (Page orqali bog'langan IG) ham tekshiriladi.
+- Testlar: 124 passed.
