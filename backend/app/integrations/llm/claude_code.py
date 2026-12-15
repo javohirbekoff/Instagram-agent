@@ -29,7 +29,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app.integrations.llm.base import LLMError, LLMResult, LLMRetryableError
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from app.integrations.llm.base import LLMError, LLMLimitError, LLMResult, LLMRetryableError
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +87,44 @@ def child_env(oauth_token: str | None) -> dict[str, str]:
     return env
 
 
+_TASHKENT = ZoneInfo("Asia/Tashkent")
+_RESETS = re.compile(
+    r"resets\s+(?:at\s+)?(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
+    r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)?\s*(?:\((?P<tz>[^)]+)\))?", re.I)
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def limit_resets_at(message: str, now: datetime | None = None) -> datetime | None:
+    """'You've hit your weekly limit · resets 10am (UTC)' -> the next such moment (aware)."""
+    m = _RESETS.search(message or "")
+    if not m:
+        return None
+    now = now or datetime.now(UTC)
+    try:
+        tz = ZoneInfo((m["tz"] or "UTC").strip())
+    except (KeyError, ValueError):
+        tz = UTC  # type: ignore[assignment]
+    hour = int(m["h"]) % 12 + (12 if (m["ap"] or "").lower() == "pm" else 0) \
+        if m["ap"] else int(m["h"])
+    if hour > 23:
+        return None
+    local_now = now.astimezone(tz)
+    day = local_now.date()
+    if m["mon"] and m["mon"][:3].lower() in _MONTHS:
+        month = _MONTHS.index(m["mon"][:3].lower()) + 1
+        try:
+            day = day.replace(month=month, day=int(m["day"]))
+        except ValueError:
+            return None
+        if day < local_now.date() - timedelta(days=1):
+            day = day.replace(year=day.year + 1)
+    at = datetime(day.year, day.month, day.day, hour, int(m["m"] or 0), tzinfo=tz)
+    if not m["mon"]:
+        while at <= local_now:
+            at += timedelta(days=1)
+    return at.astimezone(UTC)
+
+
 def _short(text: str, limit: int = 300) -> str:
     text = " ".join((text or "").split())
     return text[:limit]
@@ -109,7 +150,12 @@ def parse_result(stdout: str, returncode: int, stderr: str) -> dict[str, Any]:
         if "credit balance" in low or "billing" in low:
             raise LLMError(f"{_SUBSCRIPTION_HELP} ({msg})")
         if "limit" in low:
-            raise LLMError(f"Claude obunangiz limiti tugadi: {msg}")
+            resets = limit_resets_at(msg)
+            when = (f" {resets.astimezone(_TASHKENT):%d.%m %H:%M} da (Toshkent vaqti) qayta "
+                    "ishlaydi." if resets else "")
+            kind = "haftalik" if "week" in low else "vaqtinchalik"
+            raise LLMLimitError(f"Claude obunangizning {kind} limiti tugadi.{when} Agent shu "
+                                f"vaqtgacha kutadi. ({msg})", resets_at=resets)
         if "401" in low or "invalid bearer" in low:
             raise LLMError(f"Claude Code tokeni qabul qilinmadi ({msg}). {TOKEN_HELP}")
         if "login" in low or "auth" in low or "api key" in low:

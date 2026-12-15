@@ -28,6 +28,7 @@ class CommandLLM(RoutedLLM):
 
     async def complete_json(self, *, system: str, user: str, max_tokens: int) -> LLMResult:
         if '"title": "CommandParse"' in system:
+            self.parse_user = user
             return LLMResult(text=json.dumps(self.parse, ensure_ascii=False), provider="fake",
                              model="f")
         if '"title": "ReportText"' in system:
@@ -192,3 +193,64 @@ async def test_background_job_reports_failure_cleanly(app_client, migrated_db,  
     await engine.dispose()
     assert job["status"] == "failed" and job["error"]
     assert (await commands.history(redis))[0]["id"] == jid
+
+
+async def test_failed_plan_task_counts_attempt_and_pauses(app_client, migrated_db,  # type: ignore[no-untyped-def]
+                                                         monkeypatch) -> None:
+    """Regression: after a failed AI call the task's attempt is recorded (no crash) and the
+    autopilot waits instead of retrying every minute."""
+    from app.integrations.llm.base import LLMError
+
+    client, google = app_client
+    await _ready(client, google, monkeypatch)
+    d, t = _local(timedelta(minutes=30))
+    await _run(migrated_db, CommandLLM({"summary": "Reels", "tasks": [
+        {"format": "image_post", "date": d, "time": t, "topic": "Uyqu va samaradorlik"}]}))
+    bad = RoutedLLM(fail=LLMError("Claude Code xatosi: boom"))
+    res = await _cycle(migrated_db, bad, force=False)
+    assert res.created == 0
+    item = (await _rows(migrated_db, select(ContentItem)))[0]
+    assert item.status == "pending" and item.qc_report["attempts"] == 1
+    assert (await _cycle(migrated_db, bad, force=False)).skipped == "paused"
+    item = (await _rows(migrated_db, select(ContentItem)))[0]
+    assert item.qc_report["attempts"] == 1  # no retry storm
+
+
+async def test_claude_limit_pauses_everything_until_reset(app_client, migrated_db,  # type: ignore[no-untyped-def]
+                                                          monkeypatch) -> None:
+    from app.integrations.llm.base import LLMLimitError
+    from app.services import llm_limit
+
+    client, google = app_client
+    await _ready(client, google, monkeypatch)
+    d, t = _local(timedelta(minutes=30))
+    await _run(migrated_db, CommandLLM({"summary": "Post", "tasks": [
+        {"format": "image_post", "date": d, "time": t, "topic": "Uyqu va samaradorlik"}]}))
+    redis = fakeredis.FakeAsyncRedis()
+    resets = now_utc() + timedelta(hours=3)
+    bad = RoutedLLM(fail=LLMLimitError("Claude limiti tugadi", resets_at=resets))
+    await _cycle(migrated_db, bad, redis=redis, force=False)
+    item = (await _rows(migrated_db, select(ContentItem)))[0]
+    assert item.status == "pending" and "attempts" not in (item.qc_report or {})
+    marker = await llm_limit.active(redis)
+    assert marker and marker["message"] == "Claude limiti tugadi"
+    assert 2.9 * 3600 < await redis.ttl(llm_limit.KEY) <= 3 * 3600 + 180
+    # even a working model is not called until the reset
+    good = RoutedLLM()
+    assert (await _cycle(migrated_db, good, redis=redis, force=True)).skipped == "llm_limit"
+    assert good.prompts == []
+
+
+async def test_command_sees_real_state_and_reports_facts(app_client, migrated_db,  # type: ignore[no-untyped-def]
+                                                         monkeypatch) -> None:
+    client, google = app_client
+    await _ready(client, google, monkeypatch)
+    d, t = _local(timedelta(hours=2))
+    llm = CommandLLM({"summary": "Tushundim: bitta Story.", "tasks": [
+        {"format": "story", "date": d, "time": t, "topic": "Kun savoli"}]})
+    res = await _run(migrated_db, llm, "2 soatdan keyin Story qo'y")
+    assert res["done"][0].startswith("Rejaga qo'shildi: 1 ta Story")
+    llm2 = CommandLLM({"summary": "Tushundim: reja so'raldi."})
+    res = await _run(migrated_db, llm2, "nima rejalashtirilgan?")
+    assert res["done"] == ["Hech narsa o'zgarmadi: yangi vazifa yoki sozlama qo'shilmadi"]
+    assert "REAL STATE" in llm2.parse_user and "story: Kun savoli" in llm2.parse_user

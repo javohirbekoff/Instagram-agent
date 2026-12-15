@@ -221,3 +221,21 @@ async def test_unavailable_model_falls_back_to_plan_default(  # type: ignore[no-
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert len(calls) == 2 and "--model" in calls[0] and "--model" not in calls[1]
     assert r.model == "claude-sonnet-5-5"
+
+
+def test_weekly_limit_gives_reset_time() -> None:
+    from datetime import UTC, datetime
+
+    from app.integrations.llm.base import LLMLimitError
+    from app.integrations.llm.claude_code import limit_resets_at
+
+    now = datetime(2026, 12, 15, 7, 40, tzinfo=UTC)
+    msg = "You've hit your weekly limit · resets 10am (UTC)"
+    assert limit_resets_at(msg, now) == datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+    assert limit_resets_at("limit · resets 6am (UTC)", now) == datetime(2026, 12, 16, 6, 0, tzinfo=UTC)
+    assert limit_resets_at("limit resets Dec 17, 3:30pm (UTC)", now) == \
+        datetime(2026, 12, 17, 15, 30, tzinfo=UTC)
+    assert limit_resets_at("Claude usage limit reached", now) is None
+    with pytest.raises(LLMLimitError) as e:
+        parse_result(json.dumps({"is_error": True, "result": msg}), 0, "")
+    assert e.value.resets_at is not None and "haftalik" in e.value.message
